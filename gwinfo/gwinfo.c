@@ -116,7 +116,7 @@ static int run(char *const av[], char *b, int n, int ms) {
 }
 
 /* ---------- internal message hub: the stock programs answer here ---------- */
-enum { ME = 1 << 20, BLE = 2, ZIGBEE = 4, HOMEKIT = 8, RULES = 16, APP = 32 }; /* addresses in miio_agent; ours is unused by the firmware */
+enum { ME = 1 << 20, RULES = 16, APP = 32 }; /* addresses in miio_agent; ours is unused by the firmware. zigbee_gw (4) sends its replies to the cloud client, not to us */
 static char ans[8192];
 static const char *mierr;
 static long ms_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000 + t.tv_nsec / 1000000; }
@@ -136,7 +136,7 @@ static int hub(int to, const char *method, const char *params) { /* the JSON rep
 	if (n >= (int)sizeof m) { close(s); mierr = "request too long"; return -1; }
 	ok = ok && send(s, m, n, MSG_NOSIGNAL) == n;
 	mierr = "no response";
-	long end = ms_now() + (to == ZIGBEE ? 4000 : 2000), left; /* Zigbee queries go all the way to the radio chip */
+	long end = ms_now() + 2000, left;
 	while (ok && (left = end - ms_now()) > 0) {
 		struct pollfd f = {s, POLLIN, 0};
 		if (poll(&f, 1, left) <= 0) break;
@@ -281,6 +281,49 @@ found:
 	if (what == 7) lk[s].lqi = atoi(v);
 	else { if (vn && *v == '"') v++, vn -= 2; snprintf(lk[s].parent, sizeof lk[s].parent, "%.*s", vn > 0 ? vn : 0, v); }
 }
+/* Zigbee chip data, asked the same way as zigbee_gw does: read on zigbee/recv, read_rsp on zigbee/send */
+static const char *RN[] = {"8.0.2024", "8.0.2080", "8.0.2012", "8.0.2166"}; /* channel, version, transmit power, coordinator info */
+static char rv[4][200];
+static void mq_read_req(void) {
+	static u32 seq;
+	memset(rv, 0, sizeof rv);
+	for (int i = 0; i < 4 && mq >= 0 && mqst; i++) {
+		char b[256];
+		int n = snprintf(b + 16, sizeof b - 16, "{\"cmd\":\"read\",\"did\":\"lumi.0\",\"id\":%u,\"params\":[{\"res_name\":\"%s\"}],\"source\":\"\",\"time\":%ld000}", 900000 + seq++ % 1000, RN[i], now());
+		int l = n + 13, h = l > 127 ? 0 : 1; /* a length above 127 takes two bytes */
+		if (n >= (int)sizeof b - 16) return;
+		b[h] = 0x30;
+		if (h) b[2] = l; else { b[1] = (l & 127) | 128; b[2] = l >> 7; }
+		b[3] = 0; b[4] = 11;
+		memcpy(b + 5, "zigbee/recv", 11);
+		mq_send(b + h, 16 + n - h);
+	}
+}
+static void on_read_rsp(const char *p) {
+	for (int i = 0; i < 4; i++) {
+		char q[32], t[1000];
+		snprintf(q, sizeof q, "\"res_name\":\"%s\"", RN[i]);
+		const char *m = strstr(p, q), *s = m, *v;
+		if (!m) continue;
+		while (s > p && *s != '{') s--;
+		int d = 0, str = 0;
+		size_t n = 0;
+		for (; s[n] && n < sizeof t - 1; n++) { /* this result object only */
+			char c = t[n] = s[n];
+			if (c == '"' && s[n - (n > 0)] != '\\') str = !str;
+			if (str) continue;
+			if (c == '{' || c == '[') d++;
+			else if ((c == '}' || c == ']') && !--d) break;
+		}
+		t[n] = 0; /* without the closing bracket */
+		redact(t);
+		if ((v = strstr(t, "\"value\":"))) {
+			v += 8;
+			n = *v == '"' ? strcspn(v + 1, "\"") + 2 : *v == '{' || *v == '[' ? strlen(v) : strcspn(v, ",");
+			snprintf(rv[i], sizeof rv[i], "%.*s", (int)n, v);
+		} else if ((v = strstr(t, "\"error_code\":"))) snprintf(rv[i], sizeof rv[i], "error %d", atoi(v + 13));
+	}
+}
 static void on_msg(const char *t, int tn, char *p, int n) {
 	char sv = p[n];
 	p[n] = 0;
@@ -291,6 +334,7 @@ static void on_msg(const char *t, int tn, char *p, int n) {
 		add(sn, &snn, t, tn, p, n);
 		shape(sn[(snn - 1) % NE].k, 0);
 	}
+	if (tn == 11 && !memcmp(t, "zigbee/send", 11) && strstr(p, "\"cmd\":\"read_rsp\"")) on_read_rsp(p);
 	char *d;
 	int rep = strstr(p, "\"cmd\":\"report\"") != 0;
 	if (tn == 11 && !memcmp(t, "zigbee/send", 11) && (rep || strstr(p, "\"cmd\":\"heartbeat\"")) && (d = strstr(p, "\"did\":\""))) {
@@ -494,6 +538,7 @@ static void api_sys(void) {
 	rd("/etc/rootfs_fw_info", b, sizeof b); kv(b, "version", "fw"); kv(b, "mod", "mod");
 	rd("/data/miio/device.country", b, sizeof b); b[strcspn(b, "\r\n")] = 0; P(",\"region\":"); J(b);
 	rd("/proc/version", b, sizeof b); b[strcspn(b, "(")] = 0; P(",\"kernel\":"); J(b);
+	rd("/proc/tty/driver/serial", b, sizeof b); P(",\"uart\":"); J(b); /* byte and error counters */
 	rd("/proc/self/statm", b, sizeof b); char *r = strchr(b, ' '); P(",\"self\":%ld}", r ? atol(r) * (sysconf(_SC_PAGESIZE) / 1024) : 0);
 }
 static void api_wifi(void) {
@@ -583,14 +628,16 @@ static void api_probe(int si) { /* which properties exist? read-only */
 }
 /* query messages only; the page cannot send anything else. Each goes to the program that registered it. */
 static const struct { int to; const char *m; } Q[] = {
-	{ZIGBEE, "get_coordinator_info"}, {ZIGBEE, "get_zigbee_channel"}, {ZIGBEE, "get_zigbee_version"}, {ZIGBEE, "get_transmit_power"}, {ZIGBEE, "get_device_list"}, {ZIGBEE, "get_timezone"},
-	{ZIGBEE, "miIO.get_ota_state"}, {ZIGBEE, "miIO.get_ota_progress"},
-	{BLE, "miIO.ble_gateway_state"}, {BLE, "miIO.ble_gateway_version"}, {BLE, "miIO.ble_mesh_relay_get"}, {BLE, "miIO.ble_mesh_ttl_get"}, {BLE, "miIO.ble_mesh_frnd_get"}, {BLE, "get_common_lib_version"},
-	{RULES, "miIO.get_time_info"}, {RULES, "miIO.get_all_rules"}, {RULES, "miIO.get_mijia_local_auto_ver"}, {RULES, "miIO.query_scene_timestamp"}, {RULES, "miIO.get_all_lan_devices"},
-	{HOMEKIT, "test.get_hk_ver"}};
+	{RULES, "miIO.get_time_info"}, {RULES, "miIO.get_mijia_local_auto_ver"}};
 enum { NQ = sizeof Q / sizeof *Q };
 static void api_methods(void) { P("["); for (int i = 0; i < NQ; i++) { P("%s", i ? "," : ""); J(Q[i].m); } P("]"); }
 
+static void api_radio(int ask) { /* v=1 sends the read requests; the answers arrive later over MQTT */
+	if (ask == 1) mq_read_req();
+	P("{\"mqtt\":%d,\"v\":[", mqst);
+	for (int i = 0; i < 4; i++) { P("%s", i ? "," : ""); J(rv[i]); }
+	P("]}");
+}
 static void api_link(void) {
 	P("{\"now\":%ld,\"mqtt\":%d,\"l\":[", now(), mqst);
 	for (int i = 0, n = 0; i < NL; i++) if (lk[i].t) { P("%s{\"did\":", n++ ? "," : ""); J(lk[i].did); P(",\"lqi\":%d,\"parent\":", lk[i].lqi); J(lk[i].parent); P(",\"t\":%ld}", lk[i].t); }
@@ -1035,6 +1082,7 @@ static void serve(int fd, char *r) {
 	else if (!strcmp(path, "/a/lan")) api_lan();
 	else if (!strcmp(path, "/a/aps")) api_aps();
 	else if (!strcmp(path, "/a/link")) api_link();
+	else if (!strcmp(path, "/a/radio")) api_radio(v);
 	else if (!strcmp(path, "/a/log") && (v == 0 || v == 1)) api_log(v);
 	if (on) reply(fd, "200 OK", "application/json; charset=utf-8", "", out, on);
 	else reply(fd, "404 Not Found", "text/plain", "", "", 0);

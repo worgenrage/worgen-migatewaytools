@@ -26,7 +26,7 @@ ck "correct password" "$(li 't%C3%A9st%20p%C3%A4ssword%3A%201%25')" '"ok":1'
 K=$(sed -n 's/^Set-Cookie: gw=\([0-9a-f]*\);.*/\1/p' $T/hdr)
 curl() { command curl -H "Cookie: gw=$K" "$@"; }
 mosquitto_pub -p $MQ -t zigbee/send -m '{"cmd":"report","did":"lumi.a1","params":[{"res_name":"13.1.85","value":1}]}'; sleep .5
-for p in sys wifi procs zb ble ctl hw walk methods link "log?v=0" "log?v=1" "ask?v=0" "ask?v=1" "probe?v=3" sniff lan "live?v=0"; do
+for p in sys wifi procs zb ble ctl hw walk methods link radio "log?v=0" "log?v=1" "ask?v=0" "ask?v=1" "probe?v=3" sniff lan "live?v=0"; do
   curl -s -m 15 "$U/a/$p" | python3 -c "
 import sys,json;s=sys.stdin.read();json.loads(s);assert 'SECRET' not in s,'SECRET LEAKED'" 2>$T/e && echo "ok   $p" || { echo "FAIL $p: $(tail -1 $T/e)"; bad=1; }
 done
@@ -51,9 +51,18 @@ import sys,json;k,m,t=[json.loads(x) for x in sys.stdin];r=m['r']
 assert k['hit']==1 and k['all']==2 and 'Deauthenticated by AP - AA:BB:CC:DD:EE:FF' in k['r'],k
 assert m['hit']==6 and 'reason 15' in r and 'ping ok VISIBLE' in r and 'SECRET' not in r and '00 11' not in r and '0011' not in r,r
 assert 't' not in m and 'SECRET' in t['t'] and 'SECRET' not in t['r']" 2>$T/e && echo "ok   connection log" || { echo "FAIL connection log: $(tail -1 $T/e)"; bad=1; }
-for v in $(seq 0 19); do curl -s "$U/a/ask?v=$v"; echo; done | python3 -c "
-import sys,json;a=[json.loads(x) for x in sys.stdin];assert len(a)==20
-assert [i for i,x in enumerate(a) if not x['ok']]==[3] and 'timeout' in a[3]['r'],a" 2>$T/e && echo "ok   every query reaches its program" || { echo "FAIL queries: $(tail -1 $T/e)"; bad=1; }
+for v in 0 1 2; do curl -s "$U/a/ask?v=$v"; echo; done | python3 -c "
+import sys,json;a=[json.loads(x) for x in sys.stdin if x.strip()];assert len(a)==2 and all(x['ok'] for x in a),a" 2>$T/e && echo "ok   every query reaches its program" || { echo "FAIL queries: $(tail -1 $T/e)"; bad=1; }
+# plays the Zigbee chip: one request, one read_rsp
+timeout 8 mosquitto_sub -p $MQ -t zigbee/recv -C 4 >$T/recv & D=$!; sleep .5
+curl -s "$U/a/radio?v=1" >/dev/null; wait $D
+ck "Zigbee chip requests" "$(python3 -c "
+import sys,json
+for l in open('$T/recv'): q=json.loads(l);assert q['cmd']=='read' and q['did']=='lumi.0';print(q['params'][0]['res_name'],end=' ')")" "8.0.2024 8.0.2080 8.0.2012 8.0.2166 "
+for m in '{"error_code":0,"res_name":"8.0.2024","value":15}' '{"res_name":"8.0.2080","value":"3.1_0031"}' '{"error_code":-5,"res_name":"8.0.2012"}' '{"res_name":"8.0.2166","value":{"channel":15,"netkey":"SECRET"},"error_code":0}'; do
+  mosquitto_pub -p $MQ -t zigbee/send -m "{\"cmd\":\"read_rsp\",\"id\":900000,\"did\":\"lumi.0\",\"results\":[$m]}"; done; sleep .5
+curl -s "$U/a/radio" | python3 -c "
+import sys,json;v=json.load(sys.stdin)['v'];assert v[:3]==['15','\"3.1_0031\"','error -5'] and '\"channel\":15' in v[3] and 'SECRET' not in v[3],v" 2>$T/e && echo "ok   Zigbee chip answers" || { echo "FAIL Zigbee chip: $(tail -1 $T/e)"; bad=1; }
 ck "alarm mode" "$(curl -s -X POST -H 'X-Gw: 1' "$U/do/arm?v=2" | cut -c1-8)$(curl -s "$U/a/ctl" | grep -c '"piid..:1,."code..:0,."value..:2\|"piid..:1,."value..:2')" '{"ok":1,1'
 curl -s "$U/a/walk" | python3 -c "
 import sys,json;w=json.load(sys.stdin)

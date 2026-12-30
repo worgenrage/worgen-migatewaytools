@@ -70,7 +70,10 @@ Other pins in the scripts 📦: 31 resets the Bluetooth chip, 18 resets the Zigb
 Addresses in `miio_agent` 🌐 (openmiio_agent): 1 `basic_gw`, 2 Bluetooth, 4 Zigbee, 8 HomeKit, 16 automation, 32 `basic_app`, 128 central.
 
 - **Beeper** ✅: `{"id":1,"_to":1,"method":"local.status","params":"start_alarm,SECONDS,1-3"}`, to stop: `stop_alarm`. Sound patterns in the firmware 📦: `alarm_long_one`, `alarm_short_one`, `alarm_short_two`.
-- **Properties through the hub** 📦 (tested in an emulator with the stock `miio_agent` and `basic_app`, ❓ on the device): connect to the socket (`SOCK_SEQPACKET`), send `{"method":"bind","address":64}`, then `{"id":1,"_to":32,"method":"get_properties","params":[{"did":"…","siid":3,"piid":1}]}`. The reply is `{"id":1,"result":[{"code":0,…,"value":0}],"_from":32}`. Without `bind` no reply arrives. 3.1, 3.11 and 6.6 answered.
+- **Properties through the hub** 📦 ✅ works on the device: connect to the socket (`SOCK_SEQPACKET`), send `{"method":"bind","address":64}`, then `{"id":1,"_to":32,"method":"get_properties","params":[{"did":"…","siid":3,"piid":1}]}`. The reply is `{"id":1,"result":[{"code":0,…,"value":0}],"_from":32}`. Without `bind` no reply arrives. Reading works; writing (6.6, 3.1) ❓.
+  - `basic_app` answers `code: 0`, `value: 0` for **any** number, existing or not (360 of 360), so a successful reply does not prove that a property exists. Only non-zero values mean something: 3.10, 3.13, 3.16, 3.19 (2147483647, no limit), 3.11, 3.14, 3.17, 3.20 (3, loud), 6.6 (1).
+- **Who replies through the hub** ✅: `basic_app` (32) and `mijia_automation` (16) do. `zigbee_gw` (4) receives the query but leaves `_to` out of its reply, so the hub passes it to the cloud client and not to us 📦 (seen in the emulator log). Bluetooth (2) and HomeKit (8) did not reply either, cause not checked ❓.
+- **Zigbee chip data over MQTT** 📦 ❓: `zigbee_gw` itself asks with `{"cmd":"read","did":"lumi.0","id":N,"params":[{"res_name":"8.0.2024"}]}`: 8.0.2024 channel, 8.0.2080 version, 8.0.2012 transmit power, 8.0.2166 coordinator info. The request goes to `zigbee/recv`, the reply is `"cmd":"read_rsp"` with `results[]` on `zigbee/send`. `gwinfo` uses this.
 - **Local miIO** ✅ does not answer `gwinfo` on 127.0.0.1 (0 of 24 queries, 0 properties): UDP 54321, token in `/data/miio/device.token` (16 raw bytes), did in `/data/miio/device.conf`.
 
 ### Properties (siid.piid) 🌐 ❓
@@ -87,7 +90,7 @@ Addresses in `miio_agent` 🌐 (openmiio_agent): 1 `basic_gw`, 2 Bluetooth, 4 Zi
 ⚠️ **Pressing the button 10 times quickly is a factory reset.**
 
 ### Promising message names 📦 ❓
-Queries, tried one by one by `gwinfo`, each sent to the program that registers it: `miIO.get_all_rules`, `miIO.get_mijia_local_auto_ver`, `miIO.ble_gateway_state`, `miIO.ble_gateway_version`, `get_arming_state`, `get_zigbee_channel`, `get_transmit_power`, `get_device_list` and others.
+Queries used by `gwinfo` ✅: `miIO.get_time_info`, `miIO.get_mijia_local_auto_ver`. Also answered, but with "invalid parameters": `miIO.get_all_rules`, `miIO.query_scene_timestamp`, `miIO.get_all_lan_devices`; the right parameters are unknown.
 For later: `miIO.local_scene_run` (starts a rule), its parameters are unknown.
 These may return keys, **do not query them**: `_sync.ble_mesh_ctl_appkey_get`, `_sync.ble_mesh_ctl_netkey_get`, `get_device_token`, `get_device_key`, `get_device_pincode`.
 
@@ -110,6 +113,8 @@ New in `gwinfo` (❓ unless marked ✅):
 - `/dev` is misleading: the stock image contains ready-made nodes (`sda1`–`sda15`, `mmcblk0`…) without any such hardware. Sysfs (`/sys/bus/*/devices`, `/sys/class/*/*/device`) lists only what the kernel registered.
 - On this chip most parts are described in the kernel by the board code, not detected electrically. A chip on I2C or a serial port without a driver does not show up; which program holds a port open (`/proc/PID/fd`) hints at what is behind it.
 - Device interrupts over 87 days: serial lines 17, 46 and 47 are in use, both `i2c_designware` lines are at 0, so I2C (HomeKit chip) was not used through interrupts.
+- Who uses what ✅: `silabs_ncp_bt` ttyS1 (Bluetooth chip), `Lumi_Z3GatewayHost` ttyS2 (Zigbee chip), `basic_gw` the buzzer, the LED and the button. ttyS0 has no user program (kernel console 🌐). Nothing holds the I2C buses or `mfi_cp` open.
+- Serial errors over 87 days ✅: Bluetooth line 7 framing errors in 1.17 GB received; Zigbee line 1351 overruns (lost bytes) in 6.3 MB received.
 - The only real probe for unknown chips would be an I2C bus scan. It talks to the chips, so `gwinfo` does not do it.
 
 Further sources, not used yet ❓:
@@ -154,7 +159,8 @@ Drops every 90 minutes almost exactly (about 5403–5408 s after each reconnecti
 - [x] Local miIO does not answer on 127.0.0.1.
 - [x] The beeper sounds through the stock `miio_agent`.
 - [x] Two Bluetooth devices are paired: pid 5860 (LYWSD02MMC) and pid 1371 (LYWSD03MMC, probably an old entry, as it now runs pvvx). No Mesh devices.
-- [ ] Which messages and properties does it answer?
+- [x] Which messages and properties does it answer? See "Internal messages".
+- [ ] Can the Zigbee chip data be read over MQTT? Does switching the night light and the alarm mode work?
 - [x] There is a Xiaomi MiSmart LED ceiling light (450) on the network, and at least two other Xiaomi devices.
 
 ## 1.5.7_0001 (mod 20251016) compared to 1.5.6_0001 📦

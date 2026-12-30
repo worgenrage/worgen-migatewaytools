@@ -2,7 +2,7 @@
 
 Lightweight web page for the gateway, on port 8090 by default. Shared knowledge and prohibitions are in the main `CLAUDE.md`.
 
-**Status:** an earlier build (e6000bd) ran on the real device: LED, beeper, Zigbee, Bluetooth, logs and network scan confirmed. The route through the internal hub and the hardware walk pass every test on the fake gateway and in a MIPS emulator, but **have not run on the device yet**.
+**Status:** builds up to 46f87fd ran on the real device: LED, beeper, Zigbee, Bluetooth, logs, network scan, reading properties through the internal hub and the hardware walk are confirmed. Asking the Zigbee chip, the serial error counters and switching the night light or alarm mode **have not been confirmed on the device yet**.
 
 ## Files
 - `gwinfo.c`: the whole program, one thread, one process, `poll()`
@@ -33,6 +33,7 @@ Both must pass before a release. `gwinfo` and the tests must never change the ma
 - All external text goes through `J()`, and hub and MQTT content also through `redact()` (including lists, objects and JSON embedded in strings).
 - `run()` runs fixed commands only; user input must not get into it.
 - The token is never read: the stock programs are asked through `/tmp/miio_agent.socket`, not over miIO.
+- Over MQTT only the four fixed `read` requests in `RN[]` may be sent.
 - The hardware walk only reads what the kernel maintains (sysfs, procfs). No I2C scan, no writing to a bus.
 - Siren: at most 1 second per click. Changing the alarm mode and restarting ask for confirmation.
 
@@ -47,6 +48,7 @@ Both must pass before a release. `gwinfo` and the tests must never change the ma
 | `GET /a/probe?v=SIID` | 30 properties of a service |
 | `GET /a/hw`, `/a/sniff`, `/a/lan`, `/a/aps` | hardware inventory, live MQTT, network, Wi-Fi networks |
 | `GET /a/walk` | what the kernel found: buses, devices and their drivers, GPIO controllers, serial ports, memory map, which program holds which device |
+| `GET /a/radio`, `?v=1` | channel, version, transmit power and info of the Zigbee chip; `v=1` sends the read requests to `zigbee/recv`, the answers arrive later |
 | `GET /a/link` | link quality and parent of each Zigbee device, collected from `zigbee/send` heartbeats |
 | `GET /a/log?v=0,1` | connection-related lines of the kernel log or `/var/log/miio_client.log` |
 | `/a/ask`, `/a/sniff`, `/a/log` + `t=1` | the original text next to the masked one (`t` field) |
