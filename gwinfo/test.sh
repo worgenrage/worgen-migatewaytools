@@ -19,6 +19,7 @@ import sys,json;s=sys.stdin.read();json.loads(s);assert 'SECRET' not in s,'TITOK
 done
 curl -s "$U/a/live?v=0" | grep -q '13.1.85=1' && echo "ok   gombnyomás" || { echo "HIBA gombnyomás"; bad=1; }
 [ "$(curl -s -o /dev/null -w '%{http_code}' -X POST "$U/do/led?v=1")" = 403 ] && echo "ok   fejléc nélkül tilt" || bad=1
+[ "$(curl -s -o /dev/null -w '%{http_code}' -H 'Content-Type: text/plain' --data-binary $'a=\r\nX-Gw: 1\r\n' "$U/do/led?v=1")" = 403 ] && echo "ok   törzsbe írt fejléc nem számít" || { echo "HIBA törzsbe írt fejléc átment"; bad=1; }
 curl -s "$U/a/ask?v=0" | python3 -c "
 import sys,json;r=json.loads(json.loads(sys.stdin.read())['r'])['result'];n=json.loads(r['n'])
 assert r['vege']==n['vege']=='LATSZIK' and len(r['keys'])==2" 2>$T/e && echo "ok   kitakarás csak a titkokra" || { echo "HIBA kitakarás: $(tail -1 $T/e)"; bad=1; }

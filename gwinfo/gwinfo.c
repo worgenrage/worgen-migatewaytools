@@ -839,6 +839,9 @@ static void serve(int fd, char *r) {
 	fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) & ~O_NONBLOCK);
 	setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
 	(void)one;
+	char *end = strstr(r, "\r\n\r\n");
+	if (!end) return;
+	end[2] = 0; /* csak a fejléc számít: a törzsbe írt "X-Gw: 1" nem érvényes */
 	if (sscanf(r, "%7s %127s", me, u) != 2) return;
 	/* csak IP-címen szólítható meg (DNS-rebinding ellen) */
 	char *h = strcasestr(r, "\r\nhost:");
