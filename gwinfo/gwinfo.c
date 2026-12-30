@@ -239,6 +239,7 @@ static long mqnext, mqping, sniffed;
 static u8 mb[8192];
 static int mbn, mqskip;
 
+#define RAWT "gw/+/MessageReceived"
 static void mq_close(void) { if (mq >= 0) close(mq); mq = -1; mqst = 0; mbn = mqskip = 0; mqnext = now() + 10; }
 static void mq_send(const void *b, int n) { if (send(mq, b, n, MSG_NOSIGNAL) != n) mq_close(); }
 static void mq_topic(int sub, const char *t) {
@@ -265,21 +266,46 @@ static void add(typeof(ev[0]) *r, u32 *n, const char *k, int kn, const char *v, 
 	snprintf(e->v, sizeof e->v, "%.*s", vn, v);
 }
 #define NL 24
-static struct { long t; int lqi; char did[40], parent[24]; } lk[NL]; /* last known link quality of each Zigbee device */
-static void link_set(const char *d, int dn, int what, const char *v, int vn) { /* what: 7 = LQI, 36 = parent */
+static struct Lk { long t; int lqi, rssi, seq; u32 got, lost; char did[40], parent[24]; } lk[NL]; /* what we know of each Zigbee device since startup */
+static struct Lk *lk_get(const char *d, int dn) {
 	int s = 0;
-	if (dn < 1 || dn >= (int)sizeof lk[0].did) return;
+	if (dn < 1 || dn >= (int)sizeof lk[0].did) return 0;
 	for (int i = 0; i < NL; i++) {
 		if (!strncmp(lk[i].did, d, dn) && !lk[i].did[dn]) { s = i; goto found; }
 		if (lk[i].t < lk[s].t) s = i; /* free or oldest slot */
 	}
 	memset(&lk[s], 0, sizeof lk[s]);
-	lk[s].lqi = -1;
+	lk[s].lqi = lk[s].seq = -1;
 	memcpy(lk[s].did, d, dn);
 found:
 	lk[s].t = now();
-	if (what == 7) lk[s].lqi = atoi(v);
-	else { if (vn && *v == '"') v++, vn -= 2; snprintf(lk[s].parent, sizeof lk[s].parent, "%.*s", vn > 0 ? vn : 0, v); }
+	return &lk[s];
+}
+static void link_set(const char *d, int dn, int what, const char *v, int vn) { /* what: 7 = LQI, 36 = parent */
+	struct Lk *l = lk_get(d, dn);
+	if (!l) return;
+	if (what == 7) l->lqi = atoi(v);
+	else { if (vn && *v == '"') v++, vn -= 2; snprintf(l->parent, sizeof l->parent, "%.*s", vn > 0 ? vn : 0, v); }
+}
+/* gw/EUI/MessageReceived: each device numbers its own Zigbee messages 0-255, so a hole means messages that never arrived */
+static void on_raw(const char *p) {
+	const char *e = strstr(p, "\"eui64\":\"0x"), *a = strstr(p, "\"APSPlayload\":\"0x");
+	char d[40] = "lumi.";
+	unsigned fc, seq, cmd;
+	int n = 5;
+	if (!e || !a) return;
+	for (e += 11, e += strspn(e, "0"); isxdigit((u8)*e) && n < 21; e++) d[n++] = tolower((u8)*e);
+	a += 17;
+	if (sscanf(a, "%2x", &fc) != 1 || (int)strspn(a, "0123456789abcdefABCDEF") < (fc & 4 ? 10 : 6)) return;
+	if (sscanf(a + (fc & 4 ? 6 : 2), "%2x%2x", &seq, &cmd) != 2) return; /* a manufacturer code comes before the number */
+	if (!(fc & 3) && cmd != 0x0A && cmd != 0 && cmd != 2) return; /* answers repeat the number of the request, not their own */
+	struct Lk *l = lk_get(d, n);
+	if (!l) return;
+	int gap = l->seq < 0 ? 1 : (int)((seq - l->seq) & 255);
+	if (!gap || gap > 240) return; /* repeated or late message */
+	if (gap <= 20) l->lost += gap - 1; /* a bigger jump is a restarted device */
+	l->got++;
+	l->seq = seq;
 }
 /* Zigbee chip data, asked the same way as zigbee_gw does: read on zigbee/recv, read_rsp on zigbee/send */
 static const char *RN[] = {"8.0.2024", "8.0.2080", "8.0.2012", "8.0.2166"}; /* channel, version, transmit power, coordinator info */
@@ -327,6 +353,7 @@ static void on_read_rsp(const char *p) {
 static void on_msg(const char *t, int tn, char *p, int n) {
 	char sv = p[n];
 	p[n] = 0;
+	if (tn > 19 && !memcmp(t, "gw/", 3) && !memcmp(t + tn - 16, "/MessageReceived", 16)) on_raw(p); /* before masking */
 	if (sniff) {
 		u32 i = snn;
 		add(sr, &i, t, tn, p, n);
@@ -340,6 +367,9 @@ static void on_msg(const char *t, int tn, char *p, int n) {
 	if (tn == 11 && !memcmp(t, "zigbee/send", 11) && (rep || strstr(p, "\"cmd\":\"heartbeat\"")) && (d = strstr(p, "\"did\":\""))) {
 		d += 7;
 		int dn = strcspn(d, "\"");
+		char *si = rep ? strstr(p, "\"rssi\":") : 0;
+		struct Lk *l = si && atoi(si + 7) < 0 ? lk_get(d, dn) : 0;
+		if (l) l->rssi = atoi(si + 7);
 		for (char *r = p; (r = strstr(r, "\"res_name\":\""));) {
 			r += 12;
 			int rn = strcspn(r, "\"");
@@ -382,6 +412,7 @@ static void mq_read(void) {
 			if (l < 2 || b[1]) { mq_close(); return; }
 			mqst = 1;
 			mq_topic(1, "zigbee/send");
+			if (mq >= 0) mq_topic(1, RAWT);
 			if (mq < 0) return;
 		} else if (mb[0] >> 4 == 3 && l >= 2) {
 			int tn = b[0] << 8 | b[1], o = 2 + tn + (mb[0] & 6 ? 2 : 0);
@@ -398,8 +429,10 @@ static void mq_tick(void) {
 	int want = t - sniffed < 15;
 	if (mqst && want != sniff) { /* raw sniffing only runs while someone is watching */
 		sniff = want;
-		mq_topic(1, want ? "#" : "zigbee/send");
-		if (mq >= 0) mq_topic(0, want ? "zigbee/send" : "#");
+		static const char *part[] = {"zigbee/send", RAWT};
+		if (want) mq_topic(1, "#");
+		for (int k = 0; k < 2 && mq >= 0; k++) mq_topic(!want, part[k]);
+		if (!want && mq >= 0) mq_topic(0, "#"); /* the new subscription always comes first, so nothing is missed */
 	}
 }
 
@@ -640,7 +673,7 @@ static void api_radio(int ask) { /* v=1 sends the read requests; the answers arr
 }
 static void api_link(void) {
 	P("{\"now\":%ld,\"mqtt\":%d,\"l\":[", now(), mqst);
-	for (int i = 0, n = 0; i < NL; i++) if (lk[i].t) { P("%s{\"did\":", n++ ? "," : ""); J(lk[i].did); P(",\"lqi\":%d,\"parent\":", lk[i].lqi); J(lk[i].parent); P(",\"t\":%ld}", lk[i].t); }
+	for (int i = 0, n = 0; i < NL; i++) if (lk[i].t) { P("%s{\"did\":", n++ ? "," : ""); J(lk[i].did); P(",\"lqi\":%d,\"rssi\":%d,\"got\":%u,\"lost\":%u,\"parent\":", lk[i].lqi, lk[i].rssi, lk[i].got, lk[i].lost); J(lk[i].parent); P(",\"t\":%ld}", lk[i].t); }
 	P("]}");
 }
 /* connection-related lines of the kernel log (v=0) or the miio_client log (v=1), at most the last 10 kB */

@@ -2,7 +2,7 @@
 
 Lightweight web page for the gateway, on port 8090 by default. Shared knowledge and prohibitions are in the main `CLAUDE.md`.
 
-**Status:** builds up to 46f87fd ran on the real device: LED, beeper, Zigbee, Bluetooth, logs, network scan, reading properties through the internal hub and the hardware walk are confirmed. Asking the Zigbee chip, the serial error counters and switching the night light or alarm mode **have not been confirmed on the device yet**.
+**Status:** builds up to 7933071 ran on the real device: LED, beeper, Zigbee, Bluetooth, logs, network scan, reading properties through the internal hub the hardware walk, asking the Zigbee chip, the serial error counters, switching the night light and live messages are confirmed. Switching the alarm mode and counting lost messages **have not been confirmed on the device yet**.
 
 ## Files
 - `gwinfo.c`: the whole program, one thread, one process, `poll()`
@@ -49,7 +49,7 @@ Both must pass before a release. `gwinfo` and the tests must never change the ma
 | `GET /a/hw`, `/a/sniff`, `/a/lan`, `/a/aps` | hardware inventory, live MQTT, network, Wi-Fi networks |
 | `GET /a/walk` | what the kernel found: buses, devices and their drivers, GPIO controllers, serial ports, memory map, which program holds which device |
 | `GET /a/radio`, `?v=1` | channel, version, transmit power and info of the Zigbee chip; `v=1` sends the read requests to `zigbee/recv`, the answers arrive later |
-| `GET /a/link` | link quality and parent of each Zigbee device, collected from `zigbee/send` heartbeats |
+| `GET /a/link` | per Zigbee device since startup: link quality and parent (heartbeats), signal strength (every report), received and probably lost messages (holes in the numbering of `gw/+/MessageReceived`) |
 | `GET /a/log?v=0,1` | connection-related lines of the kernel log or `/var/log/miio_client.log` |
 | `/a/ask`, `/a/sniff`, `/a/log` + `t=1` | the original text next to the masked one (`t` field) |
 | `POST /do/login` (`X-Pw` header), `/do/logout` | log in, log out of every browser |

@@ -70,10 +70,13 @@ Other pins in the scripts 📦: 31 resets the Bluetooth chip, 18 resets the Zigb
 Addresses in `miio_agent` 🌐 (openmiio_agent): 1 `basic_gw`, 2 Bluetooth, 4 Zigbee, 8 HomeKit, 16 automation, 32 `basic_app`, 128 central.
 
 - **Beeper** ✅: `{"id":1,"_to":1,"method":"local.status","params":"start_alarm,SECONDS,1-3"}`, to stop: `stop_alarm`. Sound patterns in the firmware 📦: `alarm_long_one`, `alarm_short_one`, `alarm_short_two`.
-- **Properties through the hub** 📦 ✅ works on the device: connect to the socket (`SOCK_SEQPACKET`), send `{"method":"bind","address":64}`, then `{"id":1,"_to":32,"method":"get_properties","params":[{"did":"…","siid":3,"piid":1}]}`. The reply is `{"id":1,"result":[{"code":0,…,"value":0}],"_from":32}`. Without `bind` no reply arrives. Reading works; writing (6.6, 3.1) ❓.
+- **Properties through the hub** 📦 ✅ works on the device: connect to the socket (`SOCK_SEQPACKET`), send `{"method":"bind","address":64}`, then `{"id":1,"_to":32,"method":"get_properties","params":[{"did":"…","siid":3,"piid":1}]}`. The reply is `{"id":1,"result":[{"code":0,…,"value":0}],"_from":32}`. Without `bind` no reply arrives. Reading works, writing 6.6 (night light) works; writing 3.1 (alarm mode) ❓.
   - `basic_app` answers `code: 0`, `value: 0` for **any** number, existing or not (360 of 360), so a successful reply does not prove that a property exists. Only non-zero values mean something: 3.10, 3.13, 3.16, 3.19 (2147483647, no limit), 3.11, 3.14, 3.17, 3.20 (3, loud), 6.6 (1).
+- **Button press on MQTT** ✅: one press gives two raw `gw/<EUI>/MessageReceived` messages (cluster 0x0006, probably press and release) and one `zigbee/send` report with `13.1.85` = 1. The report also carries `rssi` (-43, -44 dBm seen), so the signal strength is known at every press, without waiting for a heartbeat. `zseq` equals the sequence number in the second raw message and grew by 2 per press, so a gap may reveal a lost press ❓. `gwinfo` counts the holes per device from the raw messages.
+- **Discovery from raw Zigbee messages** 📦 ❓: every message on `gw/<EUI>/MessageReceived` names the sender (`eui64`, short address), the endpoint and the cluster. So any device that talks can be found without its cooperation, unknown models included, and the clusters show what it can do: 0x0006 on/off, 0x0402 temperature, 0x0405 humidity, 0x0406 motion, 0x0500 alarm sensor, 0x0001 battery. Limits: only devices joined to this gateway, and sleeping ones only when they transmit. `zigbee_agent` also handles `gw/+/device`, `gw/+/devicejoined` and `gw/+/relays`, content not seen yet.
+- `broker/ping` arrives every 20 seconds ✅.
 - **Who replies through the hub** ✅: `basic_app` (32) and `mijia_automation` (16) do. `zigbee_gw` (4) receives the query but leaves `_to` out of its reply, so the hub passes it to the cloud client and not to us 📦 (seen in the emulator log). Bluetooth (2) and HomeKit (8) did not reply either, cause not checked ❓.
-- **Zigbee chip data over MQTT** 📦 ❓: `zigbee_gw` itself asks with `{"cmd":"read","did":"lumi.0","id":N,"params":[{"res_name":"8.0.2024"}]}`: 8.0.2024 channel, 8.0.2080 version, 8.0.2012 transmit power, 8.0.2166 coordinator info. The request goes to `zigbee/recv`, the reply is `"cmd":"read_rsp"` with `results[]` on `zigbee/send`. `gwinfo` uses this.
+- **Zigbee chip data over MQTT** ✅ (channel 20, version `6.6.2-126.32_1.14`, transmit power 7; 8.0.2166 gave no reply): `zigbee_gw` itself asks with `{"cmd":"read","did":"lumi.0","id":N,"params":[{"res_name":"8.0.2024"}]}`: 8.0.2024 channel, 8.0.2080 version, 8.0.2012 transmit power, 8.0.2166 coordinator info. The request goes to `zigbee/recv`, the reply is `"cmd":"read_rsp"` with `results[]` on `zigbee/send`. `gwinfo` uses this.
 - **Local miIO** ✅ does not answer `gwinfo` on 127.0.0.1 (0 of 24 queries, 0 properties): UDP 54321, token in `/data/miio/device.token` (16 raw bytes), did in `/data/miio/device.conf`.
 
 ### Properties (siid.piid) 🌐 ❓
@@ -127,7 +130,7 @@ Further sources, not used yet ❓:
 | mDNS `_miot-central._tcp` | Xiaomi central hub, searched for by `central_lite` |
 
 ## Zigbee
-- Connected ✅: 2 × `lumi.sensor_switch` (Xiaomi WXKG01LM button)
+- Connected ✅: 2 × `lumi.sensor_switch` (Xiaomi WXKG01LM, round wireless button, battery powered). The live messages fit this type: separate press and release on cluster 0x0006
 - Supported 📦: the programs contain about 340 `lumi.*` type names and 7 IKEA TRÅDFRI bulbs (E14, E27, GU10); descriptions: `/etc/zigbee_gw_conf/`
 - MQTT, `zigbee/send` 🌐: `{"cmd":"report","did":"…","params":[{"res_name":"13.1.85","value":1}]}`
 
@@ -160,7 +163,9 @@ Drops every 90 minutes almost exactly (about 5403–5408 s after each reconnecti
 - [x] The beeper sounds through the stock `miio_agent`.
 - [x] Two Bluetooth devices are paired: pid 5860 (LYWSD02MMC) and pid 1371 (LYWSD03MMC, probably an old entry, as it now runs pvvx). No Mesh devices.
 - [x] Which messages and properties does it answer? See "Internal messages".
-- [ ] Can the Zigbee chip data be read over MQTT? Does switching the night light and the alarm mode work?
+- [x] The Zigbee chip data can be read over MQTT, except 8.0.2166.
+- [x] Switching the night light works.
+- [ ] Does switching the alarm mode work?
 - [x] There is a Xiaomi MiSmart LED ceiling light (450) on the network, and at least two other Xiaomi devices.
 
 ## 1.5.7_0001 (mod 20251016) compared to 1.5.6_0001 📦

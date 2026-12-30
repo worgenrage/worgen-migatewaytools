@@ -46,6 +46,12 @@ import sys,json;d=json.load(sys.stdin);m,t=str(d['m']),str(d['t']);assert 'AA:BB
 mosquitto_pub -p $MQ -t zigbee/send -m '{"cmd":"heartbeat","params":[{"did":"lumi.a1","zseq":1,"res_list":[{"res_name":"8.0.2007","value":142},{"res_name":"8.0.2036","value":"a2"}]},{"did":"lumi.a2","res_list":[{"res_name":"8.0.2007","value":30}]}]}'; sleep .5
 curl -s "$U/a/link" | python3 -c "
 import sys,json;l={x['did']:x for x in json.load(sys.stdin)['l']};assert len(l)==2 and l['lumi.a1']['lqi']==142 and l['lumi.a1']['parent']=='a2' and l['lumi.a2']['lqi']==30" 2>$T/e && echo "ok   Zigbee signal" || { echo "FAIL Zigbee signal: $(tail -1 $T/e)"; bad=1; }
+# numbers 62-65 without a hole, a repeat, an answer with a foreign number, then 68 (66 and 67 lost), a manufacturer message 69, a restart at 05
+for x in 1862 1863 1864 1865 1865 1890 1868 1C5F1169 1805; do y=0A; [ $x = 1890 ] && y=01
+  mosquitto_pub -p $MQ -t gw/0C00000000000001/MessageReceived -m "{\"sourceAddress\":\"0x6881\",\"eui64\":\"0x00158D0000000001\",\"APSCounter\":\"0xF0\",\"APSPlayload\":\"0x${x}${y}00001000\"}"; done
+mosquitto_pub -p $MQ -t zigbee/send -m '{"cmd":"report","did":"lumi.158d0000000001","rssi":-44,"zseq":5,"params":[{"res_name":"13.1.85","value":1}]}'; sleep .5
+curl -s "$U/a/link" | python3 -c "
+import sys,json;x={x['did']:x for x in json.load(sys.stdin)['l']}['lumi.158d0000000001'];assert (x['got'],x['lost'],x['rssi'],x['lqi'])==(7,2,-44,-1),x" 2>$T/e && echo "ok   lost messages and signal strength" || { echo "FAIL lost messages: $(tail -1 $T/e)"; bad=1; }
 { curl -s "$U/a/log?v=0"; echo; curl -s "$U/a/log?v=1"; echo; curl -s "$U/a/log?v=1&t=1"; } | python3 -c "
 import sys,json;k,m,t=[json.loads(x) for x in sys.stdin];r=m['r']
 assert k['hit']==1 and k['all']==2 and 'Deauthenticated by AP - AA:BB:CC:DD:EE:FF' in k['r'],k
