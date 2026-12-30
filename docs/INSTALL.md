@@ -1,0 +1,105 @@
+# Installing on the gateway
+
+The commands use `gwinfo`. They were checked against the gateway's own BusyBox in an emulator, but the whole procedure has not been confirmed on a real gateway yet.
+
+## Where things go
+Only `/data` survives a reboot. The root file system is read-only, and `/tmp` is in memory.
+
+| Path | Content |
+|---|---|
+| `/data/bin/gwinfo` | the program; `/data/bin` is the modified firmware's own folder for extra programs and is already in the telnet `PATH` |
+| `/data/gwinfo.pass` | the password |
+| `/data/run.sh` | started by the firmware at the end of every boot, if it is executable |
+
+Do not use `/data/scripts/startup.sh`: it **replaces** the stock startup. Keep out of the stock programs' folders as well (`/data/miio`, `/data/zigbee`, `/data/conf` and so on).
+
+## 1. Get the program
+Build it on a Linux computer (tools needed: see [gwinfo/CLAUDE.md](../gwinfo/CLAUDE.md)):
+```sh
+cd gwinfo
+./test.sh
+md5sum gwinfo
+```
+Note the md5. The finished program is `gwinfo/gwinfo`.
+
+## 2. Copy it to the gateway
+On your computer, put the program alone into an empty folder, because everything in that folder will be visible on your network. Start a temporary web server there:
+```sh
+python -m http.server 8000
+```
+Log in to the gateway with telnet (user `admin`, no password). The greeting shows the token and the key, so do not share that part. Replace `PC_IP` with your computer's address:
+```sh
+mkdir -p /data/bin
+wget -O /data/bin/gwinfo.new http://PC_IP:8000/gwinfo
+md5sum /data/bin/gwinfo.new
+```
+If the md5 matches:
+```sh
+chmod +x /data/bin/gwinfo.new
+mv /data/bin/gwinfo.new /data/bin/gwinfo
+```
+Stop the web server on the computer with Ctrl+C.
+
+## 3. Set the password
+At least 8 characters, and not one you use elsewhere. It cannot contain a `'` character when entered this way:
+```sh
+echo 'YOUR_PASSWORD' > /data/gwinfo.pass
+chmod 600 /data/gwinfo.pass
+```
+The program reads the password at startup, so restart it after every change. Without this file nobody can log in.
+
+## 4. Try it
+```sh
+nohup /data/bin/gwinfo > /dev/null 2>&1 &
+```
+Open `http://GATEWAY_IP:8090`. Use the IP address: the page refuses host names.
+
+Started this way it runs until the next reboot. Use it like this for a few days before going on: if something is wrong, a reboot gets rid of it.
+
+## 5. Start it at every boot
+This keeps an existing `run.sh` and does not add the line twice:
+```sh
+[ -f /data/run.sh ] || echo '#!/bin/sh' > /data/run.sh
+grep -q /data/bin/gwinfo /data/run.sh || echo '/data/bin/gwinfo > /dev/null 2>&1 &' >> /data/run.sh
+chmod +x /data/run.sh
+cat /data/run.sh
+```
+Check the output:
+- the first line is `#!/bin/sh`;
+- the `gwinfo` line stands on its own and ends with `&`;
+- no `exit` comes before it, and no program that keeps running without a `&`.
+
+`run.sh` needs the full path, because `/data/bin` is only in the `PATH` of telnet sessions. Nothing restarts the program if it stops; the stock `app_monitor.sh` only watches the stock programs.
+
+## Updating
+Repeat step 2, then restart the program:
+```sh
+killall gwinfo
+nohup /data/bin/gwinfo > /dev/null 2>&1 &
+```
+The password and the automatic start stay as they are.
+
+## Removing
+```sh
+killall gwinfo
+sed -i '/\/data\/bin\/gwinfo/d' /data/run.sh
+rm /data/bin/gwinfo /data/gwinfo.pass
+```
+
+## What survives what
+| Event | Installed files |
+|---|---|
+| Reboot, power cut | kept |
+| Firmware update | expected to be kept, because `/data` is a separate partition; stock firmware does not run `/data/run.sh` |
+| Factory reset (**10 quick presses of the button**) | **deleted**: program, password and `run.sh` |
+| Damaged `/data` file system | the boot script may reformat it, everything is lost |
+
+## Troubleshooting
+| Symptom | What to check |
+|---|---|
+| The page does not open | is it running: `ps` and look for `gwinfo`; start it without `nohup` and the redirection to see the error |
+| `bind: Address already in use` | it is already running, or another program uses the port; another port: `gwinfo -p 8091` |
+| "Open this page by its IP address" | use the IP address instead of a host name |
+| "No usable password" | the file is missing or the password is shorter than 8 characters; fix it and restart the program |
+| It asks for the password again | normal after the program or the gateway restarts |
+| It does not start after a reboot | `ls -l /data/run.sh` must show `x`; check the points in step 5 |

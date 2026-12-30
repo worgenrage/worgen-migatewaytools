@@ -56,6 +56,16 @@ Other pins in the scripts 📦: 31 resets the Bluetooth chip, 18 resets the Zigb
 ## Startup 📦
 `/etc/init.d/rcS`: mounts `/data`, starts `telnetd` and `mosquitto`, then runs `/data/scripts/startup.sh` if it exists, otherwise the stock `startup.sh`. `/data/run.sh` runs at the end if it is executable. **`/data/scripts/startup.sh` replaces the stock startup, so do not use it.**
 
+`run.sh` is started in the background after the stock startup has finished. At that point `mosquitto` and `miio_agent` have been started, but Wi-Fi may not be connected yet.
+
+## Where files go 📦
+- **Stock programs:** the binaries are in the read-only `/bin`, and most keep their data in their own `/data/<program>/` folder (`/data/basic_app`, `/data/zigbee_gw`, `/data/mijia_automation`, `/data/central_lite`). Some files sit directly in `/data` (`passwd`, `shadow`, `ble_info`, the mod's `dropbear_*_host_key`).
+- **The mod's additions:** `/etc/profile` adds `/data/bin` to `PATH` and `/data/lib` to `LD_LIBRARY_PATH`, but only for login sessions, not for `run.sh`. `/.profile` points to `/data/.profile`.
+- **Our choice:** programs in `/data/bin/`, the password in `/data/<module>.pass`, startup from `/data/run.sh`. See [INSTALL.md](INSTALL.md).
+- `/data` is UBIFS on its own partition (mtd10), mounted with `sync`. If mounting fails, `rcS` may reformat it. `/tmp` and `/var` are in RAM.
+- `/data/miio` may be an encrypted (ecryptfs) mount, so do not put anything there.
+- `factory_reset.sh` deletes everything in `/data` except names containing `ble_info`, `mount_ok`, `passwd`, `shadow` or `hw_setting`, then restores a few stock files. `network_reset.sh` only deletes stock files.
+
 ## Internal messages
 Addresses in `miio_agent` 🌐 (openmiio_agent): 1 `basic_gw`, 2 Bluetooth, 4 Zigbee, 8 HomeKit, 16 automation, 32 `basic_app`, 128 central.
 

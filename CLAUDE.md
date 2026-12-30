@@ -4,6 +4,7 @@ Tools for a modded Xiaomi mgl03 gateway. Each module has its own folder with its
 
 - `gwinfo/`: web page (control, status, discovery)
 - `docs/FINDINGS.md`: detailed findings. **Read it before claiming anything about the device**, and record new results there.
+- `docs/INSTALL.md`: installing, starting at boot, updating, removing
 - `tests/fake_gateway.py`: fake gateway, shared by all modules
 
 ## Language
@@ -51,9 +52,13 @@ Tools for a modded Xiaomi mgl03 gateway. Each module has its own folder with its
 Token, `key`, `did`, `device.conf`, beaconkey, `mible_local.db`, `gwinfo.pass`, the user's IP and MAC addresses, the downloaded Discovery report: **none of these may go into the repo**, a log or a commit message. No GitHub token may go onto the gateway. Do not suggest port forwarding: telnet and MQTT run there without a password.
 
 ## Getting files onto the gateway
+The user guide is `docs/INSTALL.md`; keep it up to date. Programs go to `/data/bin/`, never into the stock programs' folders.
+
 Give the md5 with every release. The gateway cannot download from a private repo; in that case the file goes through the user's computer (`python -m http.server 8000`, then `wget http://PC_IP:8000/FILE`). From a public release:
 ```sh
-killall MODULE; cd /data && curl -k -L -o MODULE URL && md5sum MODULE && chmod +x MODULE
-./MODULE > /dev/null 2>&1 &
+mkdir -p /data/bin && curl -k -L -o /data/bin/MODULE.new URL && md5sum /data/bin/MODULE.new
+# if the md5 matches:
+chmod +x /data/bin/MODULE.new && mv /data/bin/MODULE.new /data/bin/MODULE; killall MODULE
+nohup /data/bin/MODULE > /dev/null 2>&1 &
 ```
 Set up automatic start (`/data/run.sh`) only after it has run stably for a few days and the user has asked for it.
