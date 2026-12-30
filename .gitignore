@@ -10,4 +10,5 @@ __pycache__/
 gateway-jelentes*.json
 device.conf
 device.token
+gwinfo.pass
 *.db

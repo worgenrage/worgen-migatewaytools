@@ -288,11 +288,28 @@ static char *mask(char *v, int bs) { /* bs: ennyi \ áll a határoló idézőjel
 	}
 	return v;
 }
+/* kulcsnak látszó hosszú szövegek kitakarása a mező nevétől függetlenül: 20+ hexa jegy, vagy (b64) 20+ jel kis- és nagybetűvel, számmal */
+static void shape(char *s, int b64) {
+	while (*s) {
+		if (*s == '\\' && s[1] && s[strspn(s, "\\")] != '/') { s += 2; continue; }
+		char *p = s;
+		int hex = 1, up = 0, lo = 0, di = 0;
+		for (;; p++) {
+			u8 c = *p;
+			if (isxdigit(c)) ;
+			else if (b64 && (isalnum(c) || (c && strchr("+/=_-", c)) || (c == '\\' && p[strspn(p, "\\")] == '/'))) hex = 0;
+			else break;
+			up |= isupper(c); lo |= islower(c); di |= isdigit(c);
+		}
+		if (p - s >= 20 && (hex || (up && lo && di))) memset(s, '*', p - s);
+		s = p > s ? p : s + 1;
+	}
+}
 static void redact(char *s) {
-	static const char *bad[] = {"token", "key", "psk", "pass", "pwd", "secret", "pin", "setupcode", "random", 0};
+	static const char *bad[] = {"token", "key", "ltmk", "ltk", "psk", "pass", "pwd", "secret", "pin", "setupcode", "random", 0};
 	for (char *p = s; (p = strchr(p, '"'));) {
 		char *e = strchr(p + 1, '"');
-		if (!e) return;
+		if (!e) break;
 		char *v = e + 1 + strspn(e + 1, " \t\r\n");
 		if (*v == ':') {
 			int hit = 0, bs = 0;
@@ -302,11 +319,12 @@ static void redact(char *s) {
 		}
 		p = e; /* nem párosával lépünk: a szövegbe ágyazott JSON kulcsait is meg kell találni */
 	}
+	shape(s, 1);
 }
 
 /* ---------- MQTT ---------- */
 #define NE 40
-static struct { long t; char k[40], v[200]; } ev[NE], sn[NE]; /* Zigbee-események és nyers üzenetek */
+static struct { long t; char k[40], v[200]; } ev[NE], sn[NE], sr[NE]; /* Zigbee-események; MQTT-üzenetek kitakarva és eredetiben */
 static u32 evn, snn;
 static int mq = -1, mqst, sniff;
 static long mqnext, mqping, sniffed;
@@ -342,8 +360,11 @@ static void on_msg(const char *t, int tn, char *p, int n) {
 	char sv = p[n];
 	p[n] = 0;
 	if (sniff) {
+		u32 i = snn;
+		add(sr, &i, t, tn, p, n);
 		redact(p);
 		add(sn, &snn, t, tn, p, n);
+		shape(sn[(snn - 1) % NE].k, 0);
 	}
 	char *d;
 	if (tn == 11 && !memcmp(t, "zigbee/send", 11) && strstr(p, "\"cmd\":\"report\"") && (d = strstr(p, "\"did\":\""))) {
@@ -501,6 +522,7 @@ static void api_ble(void) {
 }
 
 /* ---------- API ---------- */
+static int raw; /* az oldal kérte a titkokat is; a kitakart változat ilyenkor is megy, a jelentés abból készül */
 static void api_live(int since) {
 	u32 s = evn > NE ? evn - NE : 0;
 	if ((u32)since > s && (u32)since <= evn) s = since;
@@ -513,6 +535,10 @@ static void api_sniff(void) {
 	mq_tick();
 	P("{\"on\":%d,\"m\":[", sniff);
 	for (u32 i = snn > NE ? snn - NE : 0, f = i; i < snn; i++) { P("%s[%ld,", i > f ? "," : "", sn[i % NE].t); J(sn[i % NE].k); P(","); J(sn[i % NE].v); P("]"); }
+	if (raw) {
+		P("],\"t\":[");
+		for (u32 i = snn > NE ? snn - NE : 0, f = i; i < snn; i++) { P("%s[%ld,", i > f ? "," : "", sr[i % NE].t); J(sr[i % NE].k); P(","); J(sr[i % NE].v); P("]"); }
+	}
 	P("]}");
 }
 static void kv(const char *b, const char *k, const char *as) { /* kulcs=érték sorból */
@@ -597,7 +623,9 @@ static void api_zb(void) {
 	P("]");
 }
 static void emit(int r) { /* miIO-válasz kiírása */
-	P("{\"ok\":%d,\"r\":", r == 0);
+	P("{\"ok\":%d", r == 0);
+	if (raw && r >= 0) { P(",\"t\":"); J(ans); }
+	P(",\"r\":");
 	if (r < 0) J(mierr ? mierr : "nincs válasz");
 	else { redact(ans); J(ans); }
 	P("}");
@@ -819,9 +847,53 @@ static void act(const char *c, int v) {
 	} else P("{\"ok\":0,\"r\":\"ismeretlen művelet\"}");
 }
 
+/* ---------- belépés ---------- */
+#define PASS "/data/gwinfo.pass"
+static char pass[128], sess[33]; /* a jelszó induláskor a fájlból jön; a munkamenet kulcsa csak a memóriában él */
+static int new_sess(void) {
+	u8 b[16];
+	int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC), r = fd >= 0 ? read(fd, b, 16) : -1;
+	if (fd >= 0) close(fd);
+	if (r != 16) return -1;
+	for (int i = 0; i < 16; i++) snprintf(sess + 2 * i, 3, "%02x", b[i]);
+	return 0;
+}
+static int same(const char *a, size_t n, const char *b) { /* állandó idejű összehasonlítás */
+	size_t m = strlen(b);
+	u8 d = n != m;
+	for (size_t i = 0; i < n; i++) d |= a[i] ^ b[m ? i % m : 0];
+	return !d;
+}
+static int logged(const char *r) {
+	const char *c = strcasestr(r, "\r\ncookie:");
+	if (!c) return 0;
+	c += 9;
+	for (const char *e = c + strcspn(c, "\r"); c < e; c++)
+		if ((*c == ' ' || *c == ';' || *c == ':') && !strncmp(c + 1, "gw=", 3) && same(c + 4, strcspn(c + 4, "; \r"), sess)) return 1;
+	return 0;
+}
+static int login(const char *r) { /* X-Pw: a jelszó, %XX kódolással */
+	static long bad;
+	long w = now() - bad;
+	if (!*pass) { P("{\"ok\":0,\"r\":\"Nincs használható jelszó. Írj legalább 8 karaktert a " PASS " fájlba, és indítsd újra a programot.\"}"); return 0; }
+	if (w >= 0 && w < 2) { P("{\"ok\":0,\"r\":\"Várj két másodpercet, és próbáld újra.\"}"); return 0; }
+	char d[sizeof pass];
+	size_t n = 0;
+	const char *p = strcasestr(r, "\r\nx-pw:");
+	if (p) for (p += 7, p += strspn(p, " "); *p && *p != '\r' && n < sizeof d; p++) {
+		unsigned x;
+		if (*p == '%' && isxdigit((u8)p[1]) && isxdigit((u8)p[2]) && sscanf(p + 1, "%2x", &x) == 1) { d[n++] = x; p += 2; }
+		else d[n++] = *p;
+	}
+	if (same(d, n, pass)) { P("{\"ok\":1,\"r\":\"\"}"); return 1; }
+	bad = now();
+	P("{\"ok\":0,\"r\":\"Hibás jelszó.\"}");
+	return 0;
+}
+
 /* ---------- HTTP ---------- */
 static void reply(int fd, const char *st, const char *ty, const char *ex, const void *b, size_t n) {
-	char h[400];
+	char h[600];
 	int k = snprintf(h, sizeof h, "HTTP/1.1 %s\r\nContent-Type: %s\r\nContent-Length: %u\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nCache-Control: no-store\r\n%s\r\n", st, ty, (unsigned)n, ex);
 	send(fd, h, k, MSG_NOSIGNAL | MSG_MORE);
 	for (const char *p = b; n;) { ssize_t r = send(fd, p, n, MSG_NOSIGNAL); if (r <= 0) break; p += r; n -= r; }
@@ -860,9 +932,20 @@ static void serve(int fd, char *r) {
 	char path[64];
 	snprintf(path, sizeof path, "%.*s", (int)strcspn(u, "?"), u);
 	int v = qint(u, "v"), boot = 0;
+	raw = qint(u, "t") == 1;
+	char ck[120] = "";
 	if (post) {
 		if (!strcasestr(r, "\r\nx-gw: 1\r\n")) { reply(fd, "403 Forbidden", "text/plain", "", "", 0); return; } /* idegen oldalról nem hívható */
-		if (!strncmp(path, "/do/", 4)) { act(path + 4, v); boot = !strcmp(path, "/do/reboot") && v == 1; }
+		if (!strcmp(path, "/do/login")) {
+			if (login(r)) snprintf(ck, sizeof ck, "Set-Cookie: gw=%s; Path=/; Max-Age=2592000; HttpOnly; SameSite=Strict\r\n", sess);
+			reply(fd, "200 OK", "application/json; charset=utf-8", ck, out, on);
+			return;
+		}
+	}
+	if (!logged(r)) { reply(fd, "401 Unauthorized", "text/plain", "", "", 0); return; } /* innentől minden belépéshez kötött */
+	if (post) {
+		if (!strcmp(path, "/do/logout")) { if (new_sess()) exit(1); P("{\"ok\":1,\"r\":\"\"}"); } /* minden böngészőt kiléptet */
+		else if (!strncmp(path, "/do/", 4)) { act(path + 4, v); boot = !strcmp(path, "/do/reboot") && v == 1; }
 	} else if (!strcmp(path, "/a/live")) api_live(v);
 	else if (!strcmp(path, "/a/sys")) api_sys();
 	else if (!strcmp(path, "/a/wifi")) api_wifi();
@@ -896,6 +979,10 @@ int main(int ac, char **av) {
 		else return 2;
 	}
 	signal(SIGPIPE, SIG_IGN);
+	if (new_sess()) { perror("urandom"); return 1; }
+	int pn = rd(PASS, pass, sizeof pass);
+	pass[strcspn(pass, "\r\n")] = 0;
+	if (pn >= (int)sizeof pass - 1 || strlen(pass) < 8) *pass = 0; /* nincs, túl rövid vagy túl hosszú: senki sem léphet be */
 	int s = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0), one = 1;
 	setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
 	struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = htons(port)};

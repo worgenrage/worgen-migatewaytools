@@ -15,6 +15,7 @@ def w(p, s):
 
 w("/data/miio/device.token", TOKEN)
 w("/data/miio/device.conf", "did=111\nkey=x\nmac=AA:BB:CC:DD:EE:FF\nmodel=lumi.gateway.mgl03\n")
+w("/data/gwinfo.pass", "teszt jelszó: 1%\n")
 w("/data/miio/device.country", "de\n")
 w("/data/zigbee/device.info", json.dumps({"devInfo": [{"did": "lumi.a1", "model": "lumi.sensor_switch"}, {"did": "lumi.a2", "model": "lumi.sensor_switch"}]}, separators=(",", ":")))
 w("/etc/rootfs_fw_info", "version=1.5.6_0001\nmod=20231031\n")
@@ -61,7 +62,8 @@ while True:
             p["code"] = 0
         o["result"] = q["params"]
     elif m == "miIO.info": o["result"] = {"model": "lumi.gateway.mgl03", "token": "SECRET", "keys": ["x]\"SECRET", "SECRET,SECRET"], "netkey": {"a": ["SECRET"], "b": {"c": "SECRET"}},
-        "n": json.dumps({"beaconkey": "SECRET", "keys": ["x]\"SECRET", "SECRET\\"], "vege": "LATSZIK"}), "vege": "LATSZIK"}
+        "n": json.dumps({"beaconkey": "SECRET", "keys": ["x]\"SECRET", "SECRET\\"], "vege": "LATSZIK"}), "vege": "LATSZIK",
+        "x1": "00112233445566778899aabbccddeeff", "x2": "Zm9vYmFy\/TITOK+1234567890==", "mac": "AA:BB:CC:DD:EE:FF", "cim": "0x00158D0001234567"}
     else: o["error"] = {"code": -9999, "message": "user ack timeout"}
     b = json.dumps(o).encode(); n = 16 - len(b) % 16
     u.sendto(head + crypt(b + bytes([n]) * n, True), a)
