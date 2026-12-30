@@ -26,6 +26,7 @@ Both must pass before a release. All temporary files go into the project's `.tmp
 - **Password:** read at startup from the first line of `/data/gwinfo.pass` (8–126 bytes); it never goes into the code or the repo. Without that file nobody can log in. Without login only the start page and `/do/login` are available.
 - The session key lives in memory only, so a restart requires a new login. After a wrong password there is a 2-second wait.
 - Masking: by field name (`mask()`) and by appearance (`shape()`: long hex or base64). `t=1` also returns the original, but only the masked version may go into the downloaded report.
+- Plain-text logs go through `redact_line()`: everything after a suspicious word is masked, even harmless text.
 - When nobody is viewing the page, it does no work. Watching MQTT `#` stops by itself after 15 seconds.
 - Changes require `POST` and the `X-Gw: 1` header. The page can only be addressed by IP.
 - Only the queries in `Q[]` and the actions in `act()` may go out over miIO, never a freely typed command.
@@ -43,7 +44,9 @@ Both must pass before a release. All temporary files go into the project's `.tmp
 | `GET /a/methods`, `/a/ask?v=I` | list of queries, try one |
 | `GET /a/probe?v=SIID` | 30 properties of a service |
 | `GET /a/hw`, `/a/sniff`, `/a/lan`, `/a/aps` | hardware inventory, live MQTT, network, Wi-Fi networks |
-| `/a/ask`, `/a/sniff` + `t=1` | the original text next to the masked one (`t` field) |
+| `GET /a/link` | link quality and parent of each Zigbee device, collected from `zigbee/send` heartbeats |
+| `GET /a/log?v=0,1` | connection-related lines of the kernel log or `/var/log/miio_client.log` |
+| `/a/ask`, `/a/sniff`, `/a/log` + `t=1` | the original text next to the masked one (`t` field) |
 | `POST /do/login` (`X-Pw` header), `/do/logout` | log in, log out of every browser |
 | `POST /do/led?v=0..7` | bits: 1 red, 2 green, 4 blue |
 | `POST /do/beep?v=0..3`, `/do/arm?v=0..3`, `/do/night?v=0,1`, `/do/reboot?v=1` | beeper, alarm mode, night light, restart |

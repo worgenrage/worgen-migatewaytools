@@ -16,6 +16,9 @@ def w(p, s):
 w("/data/miio/device.token", TOKEN)
 w("/data/miio/device.conf", "did=111\nkey=x\nmac=AA:BB:CC:DD:EE:FF\nmodel=lumi.gateway.mgl03\n")
 w("/data/gwinfo.pass", "tést pässword: 1%\n")
+w("/kmsg", "boot: something else\n<4>wlan0: Deauthenticated by AP - AA:BB:CC:DD:EE:FF\n")
+w("/var/log/miio_client.log", "[I] x: OFFLINE reason 15 dns nok\n[D] offline ping ok VISIBLE\n[D] wifi psk \"SECRET1\" SECRET2\n[D] offline bind_key=SECRET\n"
+  "[D] wifi 00 11 22 33 44 55 66 77 88 99\n[D] online 00112233445566778899aabbccddeeff\n[D] nothing SECRET\n")
 w("/data/miio/device.country", "de\n")
 w("/data/zigbee/device.info", json.dumps({"devInfo": [{"did": "lumi.a1", "model": "lumi.sensor_switch"}, {"did": "lumi.a2", "model": "lumi.sensor_switch"}]}, separators=(",", ":")))
 w("/etc/rootfs_fw_info", "version=1.5.6_0001\nmod=20231031\n")

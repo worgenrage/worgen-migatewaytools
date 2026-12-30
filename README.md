@@ -15,7 +15,7 @@ One static binary of about 170 kB with the web page built in. It needs nothing e
 | Control | LED colour, beeper, alarm mode, night light |
 | Devices | Zigbee, Bluetooth and Mesh devices, live button presses and sensor readings |
 | System | memory, storage, Wi-Fi, running programs, restart |
-| Discovery | what the gateway answers, hardware inventory, live MQTT messages, network scan, downloadable report |
+| Discovery | what the gateway answers, hardware inventory, live MQTT messages, Zigbee signal, connection log, network scan, downloadable report |
 
 **Status:** passes every test on a fake gateway and in a MIPS emulator. It has **not been confirmed on a real gateway yet**.
 

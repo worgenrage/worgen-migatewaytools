@@ -90,6 +90,28 @@ Queries, tried one by one by `gwinfo`: `miIO.info`, `miIO.get_all_rules`, `miIO.
 For later: `miIO.local_scene_run` (starts a rule), its parameters are unknown.
 These may return keys, **do not query them**: `_sync.ble_mesh_ctl_appkey_get`, `_sync.ble_mesh_ctl_netkey_get`, `get_device_token`, `get_device_key`, `get_device_pincode`.
 
+### Discovery check against the firmware 📦 (2026-12-30)
+The file paths and both Bluetooth tables used by `gwinfo` match the firmware. Of its original 28 queries:
+- **Not real messages**, the names only occur in log texts or library code: `get_arming_state`, `get_mem`, `get_delay`, `get_timer`, `get_time`.
+- **Wrong name:** `get_hk_ver` is registered as `test.get_hk_ver` by `homekitserver`.
+
+Both are fixed. New in `gwinfo`, none confirmed on the device yet ❓:
+| Source | What it may give |
+|---|---|
+| `miIO.get_all_lan_devices` (`mijia_automation`) | Xiaomi devices on the network; may contain tokens |
+| kernel log | the Wi-Fi driver has messages such as `Deauthenticated by AP`, `Disassociated by AP`, `Associate to AP successfully` |
+| `/var/log/miio_client.log` | `OFFLINE reason 10` gateway, `15` DNS, `20` internet, `30` cloud connection. Stock runs with `-l 4`, the least verbose level, so it may be nearly empty |
+| `res_name` 8.0.2007, 8.0.2036 on `zigbee/send` 🌐 | link quality, parent device; expected in `"cmd":"heartbeat"` messages (`params[].res_list[]`) |
+
+Further sources, not used yet ❓:
+| Source | What it may give |
+|---|---|
+| `/proc/wlan0/sta_info`, `SS_Result`, `thermal` | Wi-Fi link details, scan results, chip temperature; the names are in the driver |
+| `res_name` 8.0.2006 on `zigbee/send` 🌐 | chip temperature of a Zigbee device |
+| `/data/zigbee/device.info`, `coordinator.info` | possibly signal, online state, firmware version, channel; the exact fields are unknown |
+| `mesh_pdid_v3.product_name` | names of Mesh devices |
+| mDNS `_miot-central._tcp` | Xiaomi central hub, searched for by `central_lite` |
+
 ## Zigbee
 - Connected ✅: 2 × `lumi.sensor_switch` (Xiaomi WXKG01LM button)
 - Supported 📦: the programs contain about 340 `lumi.*` type names and 7 IKEA TRÅDFRI bulbs (E14, E27, GU10); descriptions: `/etc/zigbee_gw_conf/`

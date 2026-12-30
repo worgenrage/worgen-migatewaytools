@@ -26,7 +26,7 @@ ck "correct password" "$(li 't%C3%A9st%20p%C3%A4ssword%3A%201%25')" '"ok":1'
 K=$(sed -n 's/^Set-Cookie: gw=\([0-9a-f]*\);.*/\1/p' $T/hdr)
 curl() { command curl -H "Cookie: gw=$K" "$@"; }
 mosquitto_pub -p $MQ -t zigbee/send -m '{"cmd":"report","did":"lumi.a1","params":[{"res_name":"13.1.85","value":1}]}'; sleep .5
-for p in sys wifi procs zb ble ctl hw methods "ask?v=0" "ask?v=1" "probe?v=3" sniff lan "live?v=0"; do
+for p in sys wifi procs zb ble ctl hw methods link "log?v=0" "log?v=1" "ask?v=0" "ask?v=1" "probe?v=3" sniff lan "live?v=0"; do
   curl -s -m 15 "$U/a/$p" | python3 -c "
 import sys,json;s=sys.stdin.read();json.loads(s);assert 'SECRET' not in s,'SECRET LEAKED'" 2>$T/e && echo "ok   $p" || { echo "FAIL $p: $(tail -1 $T/e)"; bad=1; }
 done
@@ -43,6 +43,14 @@ curl -s "$U/a/sniff" >/dev/null; sleep .5
 mosquitto_pub -p $MQ -t test/x -m '{"a":"00112233445566778899aabbccddeeff","mac":"AA:BB","token":"SECRET"}'; sleep .5
 curl -s "$U/a/sniff?t=1" | python3 -c "
 import sys,json;d=json.load(sys.stdin);m,t=str(d['m']),str(d['t']);assert 'AA:BB' in m and 'SECRET' not in m and '0011' not in m and 'SECRET' in t and '0011' in t" 2>$T/e && echo "ok   MQTT masking" || { echo "FAIL MQTT masking: $(tail -1 $T/e)"; bad=1; }
+mosquitto_pub -p $MQ -t zigbee/send -m '{"cmd":"heartbeat","params":[{"did":"lumi.a1","zseq":1,"res_list":[{"res_name":"8.0.2007","value":142},{"res_name":"8.0.2036","value":"a2"}]},{"did":"lumi.a2","res_list":[{"res_name":"8.0.2007","value":30}]}]}'; sleep .5
+curl -s "$U/a/link" | python3 -c "
+import sys,json;l={x['did']:x for x in json.load(sys.stdin)['l']};assert len(l)==2 and l['lumi.a1']['lqi']==142 and l['lumi.a1']['parent']=='a2' and l['lumi.a2']['lqi']==30" 2>$T/e && echo "ok   Zigbee signal" || { echo "FAIL Zigbee signal: $(tail -1 $T/e)"; bad=1; }
+{ curl -s "$U/a/log?v=0"; echo; curl -s "$U/a/log?v=1"; echo; curl -s "$U/a/log?v=1&t=1"; } | python3 -c "
+import sys,json;k,m,t=[json.loads(x) for x in sys.stdin];r=m['r']
+assert k['hit']==1 and k['all']==2 and 'Deauthenticated by AP - AA:BB:CC:DD:EE:FF' in k['r'],k
+assert m['hit']==6 and 'reason 15' in r and 'ping ok VISIBLE' in r and 'SECRET' not in r and '00 11' not in r and '0011' not in r,r
+assert 't' not in m and 'SECRET' in t['t'] and 'SECRET' not in t['r']" 2>$T/e && echo "ok   connection log" || { echo "FAIL connection log: $(tail -1 $T/e)"; bad=1; }
 for h in "127.0.0.1:$P 200" "localhost 200" "localhost:$P 200" "localhost.example.com 403" "localhostx:$P 403" "example.com 403"; do
   [ "$(curl -s -o /dev/null -w '%{http_code}' -H "Host: ${h% *}" "$U/a/methods")" = "${h#* }" ] && echo "ok   host: ${h% *}" || { echo "FAIL host: ${h% *}"; bad=1; }
 done

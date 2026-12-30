@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/klog.h>
 #include <sys/socket.h>
 #include <sys/statvfs.h>
 #include <sys/un.h>
@@ -305,8 +306,8 @@ static void shape(char *s, int b64) {
 		s = p > s ? p : s + 1;
 	}
 }
+static const char *bad[] = {"token", "key", "ltmk", "ltk", "psk", "pass", "pwd", "secret", "pin", "setupcode", "random", 0};
 static void redact(char *s) {
-	static const char *bad[] = {"token", "key", "ltmk", "ltk", "psk", "pass", "pwd", "secret", "pin", "setupcode", "random", 0};
 	for (char *p = s; (p = strchr(p, '"'));) {
 		char *e = strchr(p + 1, '"');
 		if (!e) break;
@@ -318,6 +319,21 @@ static void redact(char *s) {
 			if (hit) { p = mask(v + 1, bs); continue; }
 		}
 		p = e; /* do not step in pairs: keys of JSON embedded in a string must be found too */
+	}
+	shape(s, 1);
+}
+static void redact_line(char *s) { /* plain-text log line: everything after a suspicious word is masked, as are 8+ hex byte pairs */
+	for (char *p = s; *p; p++) for (int i = 0; bad[i]; i++) if (!strncasecmp(p, bad[i], strlen(bad[i])) && strncasecmp(p, "ping", 4)) {
+		for (p += strlen(bad[i]); *p; p++) if ((u8)*p > 127 || isalnum((u8)*p)) *p = '*';
+		goto pairs;
+	}
+pairs:
+	for (char *p = s; *p;) {
+		char *q = p;
+		int k = 0;
+		if (p == s || !isalnum((u8)p[-1])) while (isxdigit((u8)q[0]) && isxdigit((u8)q[1]) && !isalnum((u8)q[2])) { k++; q += 2; if (!*q || !strchr(" :-,", *q)) break; q++; }
+		if (k >= 8) { for (; p < q; p++) if (isxdigit((u8)*p)) *p = '*'; }
+		else p++;
 	}
 	shape(s, 1);
 }
@@ -356,6 +372,23 @@ static void add(typeof(ev[0]) *r, u32 *n, const char *k, int kn, const char *v, 
 	snprintf(e->k, sizeof e->k, "%.*s", kn, k);
 	snprintf(e->v, sizeof e->v, "%.*s", vn, v);
 }
+#define NL 24
+static struct { long t; int lqi; char did[40], parent[24]; } lk[NL]; /* last known link quality of each Zigbee device */
+static void link_set(const char *d, int dn, int what, const char *v, int vn) { /* what: 7 = LQI, 36 = parent */
+	int s = 0;
+	if (dn < 1 || dn >= (int)sizeof lk[0].did) return;
+	for (int i = 0; i < NL; i++) {
+		if (!strncmp(lk[i].did, d, dn) && !lk[i].did[dn]) { s = i; goto found; }
+		if (lk[i].t < lk[s].t) s = i; /* free or oldest slot */
+	}
+	memset(&lk[s], 0, sizeof lk[s]);
+	lk[s].lqi = -1;
+	memcpy(lk[s].did, d, dn);
+found:
+	lk[s].t = now();
+	if (what == 7) lk[s].lqi = atoi(v);
+	else { if (vn && *v == '"') v++, vn -= 2; snprintf(lk[s].parent, sizeof lk[s].parent, "%.*s", vn > 0 ? vn : 0, v); }
+}
 static void on_msg(const char *t, int tn, char *p, int n) {
 	char sv = p[n];
 	p[n] = 0;
@@ -367,7 +400,8 @@ static void on_msg(const char *t, int tn, char *p, int n) {
 		shape(sn[(snn - 1) % NE].k, 0);
 	}
 	char *d;
-	if (tn == 11 && !memcmp(t, "zigbee/send", 11) && strstr(p, "\"cmd\":\"report\"") && (d = strstr(p, "\"did\":\""))) {
+	int rep = strstr(p, "\"cmd\":\"report\"") != 0;
+	if (tn == 11 && !memcmp(t, "zigbee/send", 11) && (rep || strstr(p, "\"cmd\":\"heartbeat\"")) && (d = strstr(p, "\"did\":\""))) {
 		d += 7;
 		int dn = strcspn(d, "\"");
 		for (char *r = p; (r = strstr(r, "\"res_name\":\""));) {
@@ -376,6 +410,10 @@ static void on_msg(const char *t, int tn, char *p, int n) {
 			char *v = strstr(r, "\"value\":"), txt[80];
 			if (!v) break;
 			v += 8;
+			for (char *q = d; (q = strstr(q, "\"did\":\"")) && q < r;) { d = q += 7; dn = strcspn(d, "\""); } /* a heartbeat may list several devices */
+			if (!strncmp(r, "8.0.2007\"", 9)) link_set(d, dn, 7, v, 0);
+			if (!strncmp(r, "8.0.2036\"", 9)) link_set(d, dn, 36, v, strcspn(v, ",}"));
+			if (!rep) continue;
 			snprintf(txt, sizeof txt, "%.*s=%.*s", rn < 24 ? rn : 24, r, (int)strcspn(v, ",}"), v);
 			/* 13.x button, 3.x/4.x output, 0.x measurement, 8.0.2008/2001 battery */
 			if (*r != '8' || !strncmp(r, "8.0.2008", 8) || !strncmp(r, "8.0.2001", 8)) add(ev, &evn, d, dn, txt, strlen(txt));
@@ -655,10 +693,63 @@ static void api_probe(int si) { /* which properties exist? read-only */
 /* query messages only; the page cannot send anything else */
 static const char *Q[] = {"miIO.info", "miIO.get_ota_state", "miIO.get_ota_progress", "miIO.get_time_info", "miIO.get_all_rules", "miIO.get_mijia_local_auto_ver",
 	"miIO.query_scene_timestamp", "miIO.ble_gateway_state", "miIO.ble_gateway_version", "miIO.ble_mesh_relay_get", "miIO.ble_mesh_ttl_get", "miIO.ble_mesh_frnd_get",
-	"miIO.bind_stat", "get_arming_state", "get_timezone", "get_time", "get_fw_ver", "get_zigbee_channel", "get_zigbee_version", "get_transmit_power", "get_coordinator_info",
-	"get_device_list", "get_hk_ver", "get_miio_client_ver", "get_common_lib_version", "get_mem", "get_delay", "get_timer", 0};
+	"miIO.bind_stat", "miIO.get_all_lan_devices", "get_timezone", "get_fw_ver", "get_zigbee_channel", "get_zigbee_version", "get_transmit_power", "get_coordinator_info",
+	"get_device_list", "test.get_hk_ver", "get_miio_client_ver", "get_common_lib_version", 0};
 static void api_methods(void) { P("["); for (int i = 0; Q[i]; i++) { P("%s", i ? "," : ""); J(Q[i]); } P("]"); }
 
+static void api_link(void) {
+	P("{\"now\":%ld,\"mqtt\":%d,\"l\":[", now(), mqst);
+	for (int i = 0, n = 0; i < NL; i++) if (lk[i].t) { P("%s{\"did\":", n++ ? "," : ""); J(lk[i].did); P(",\"lqi\":%d,\"parent\":", lk[i].lqi); J(lk[i].parent); P(",\"t\":%ld}", lk[i].t); }
+	P("]}");
+}
+/* connection-related lines of the kernel log (v=0) or the miio_client log (v=1), at most the last 10 kB */
+static void api_log(int which) {
+	enum { SZ = 65536, MAX = 10000 };
+	static const char *w[] = {"wlan", "assoc", "auth", "wifi", "offline", "online", "disconnect", "reconnect", "rssi", "bssid", "gateway", "getway", 0};
+	char *b = malloc(SZ), *o = malloc(MAX + 1);
+	int n = -1, all = 0, hit = 0, at = MAX;
+	if (b && o) {
+		if (which == 0 && !*ROOT) n = klogctl(3, b, SZ - 1); /* 3: read all, does not clear */
+		else {
+			char f[256];
+			snprintf(f, sizeof f, "%s%s", ROOT, which ? "/var/log/miio_client.log" : "/kmsg");
+			int fd = open(f, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+			if (fd >= 0) {
+				off_t e = lseek(fd, 0, SEEK_END);
+				n = pread(fd, b, SZ - 1, e > SZ - 1 ? e - (SZ - 1) : 0);
+				close(fd);
+			}
+		}
+	}
+	P("{\"ok\":%d", n >= 0);
+	if (n >= 0) {
+		for (int i = 0; i < n; i++) if (!b[i]) b[i] = ' ';
+		b[n] = 0;
+		o[MAX] = 0;
+		int full = 0;
+		for (int e = n; e > 0;) { /* backwards, line by line */
+			int z = e;
+			if (b[z - 1] == '\n') z--;
+			int s = z;
+			while (s > 0 && b[s - 1] != '\n') s--;
+			if (s == 0 && n == SZ - 1) break; /* cut-off first line: a secret's name may be missing */
+			b[z] = 0;
+			all++;
+			int ok = 0;
+			for (int i = 0; w[i] && !ok; i++) ok = strcasestr(b + s, w[i]) != 0;
+			if (ok && !full) {
+				if (z - s + 1 > at) full = 1;
+				else { hit++; at -= z - s + 1; memcpy(o + at, b + s, z - s); o[at + z - s] = '\n'; }
+			}
+			e = s;
+		}
+		if (raw) { P(",\"t\":"); J(o + at); }
+		for (char *l = o + at; *l;) { char *e = strchr(l, '\n'); *e = 0; redact_line(l); *e = '\n'; l = e + 1; }
+		P(",\"all\":%d,\"hit\":%d,\"r\":", all, hit); J(o + at);
+	}
+	P("}");
+	free(b); free(o);
+}
 static void lsdir(const char *key, const char *dir) {
 	char f[128];
 	snprintf(f, sizeof f, "%s%s", ROOT, dir);
@@ -960,6 +1051,8 @@ static void serve(int fd, char *r) {
 	else if (!strcmp(path, "/a/probe") && v >= 1 && v <= 20) api_probe(v);
 	else if (!strcmp(path, "/a/lan")) api_lan();
 	else if (!strcmp(path, "/a/aps")) api_aps();
+	else if (!strcmp(path, "/a/link")) api_link();
+	else if (!strcmp(path, "/a/log") && (v == 0 || v == 1)) api_log(v);
 	if (on) reply(fd, "200 OK", "application/json; charset=utf-8", "", out, on);
 	else reply(fd, "404 Not Found", "text/plain", "", "", 0);
 	if (boot) { shutdown(fd, SHUT_WR); usleep(300000); char b[8], *a[] = {"reboot", 0}; if (!*ROOT) run(a, b, sizeof b, 3000); }
