@@ -8,6 +8,7 @@ Lightweight web page for the gateway, on port 8090 by default. Shared knowledge 
 - `gwinfo.c`: the whole program, one thread, one process, `poll()`
 - `index.html`: the UI, gzipped into the binary at build time (`page.h`, generated)
 - `names.h`: type names (Zigbee model or Bluetooth pid → name)
+- `test-binaries/`: prebuilt MIPS binary and its md5 for trying out; refresh both only from a build that passed both tests
 - `build.sh`: MIPS build, `test.sh`: test with the fake gateway
 
 ## Build and test

@@ -25,7 +25,7 @@ One static binary of about 170 kB with the web page built in. It needs nothing e
 - a computer on the same network
 
 ### Installation in short
-1. Build the program (there is no prebuilt download yet): `cd gwinfo && ./test.sh`
+1. Download the test build from [gwinfo/test-binaries](gwinfo/test-binaries/), or build it yourself: `cd gwinfo && ./test.sh`
 2. Copy it to `/data/bin/gwinfo` on the gateway.
 3. Put a password into `/data/gwinfo.pass`.
 4. Start it and open `http://GATEWAY_IP:8090`.

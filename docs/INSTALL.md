@@ -14,13 +14,15 @@ Only `/data` survives a reboot. The root file system is read-only, and `/tmp` is
 Do not use `/data/scripts/startup.sh`: it **replaces** the stock startup. Keep out of the stock programs' folders as well (`/data/miio`, `/data/zigbee`, `/data/conf` and so on).
 
 ## 1. Get the program
-Build it on a Linux computer (tools needed: see [gwinfo/CLAUDE.md](../gwinfo/CLAUDE.md)):
+Download the test build, [gwinfo/test-binaries/gwinfo](../gwinfo/test-binaries/gwinfo), to your computer. Its md5 is in `gwinfo.md5` next to it.
+
+Or build it on a Linux computer (tools needed: see [gwinfo/CLAUDE.md](../gwinfo/CLAUDE.md)):
 ```sh
 cd gwinfo
 ./test.sh
 md5sum gwinfo
 ```
-Note the md5. The finished program is `gwinfo/gwinfo`.
+Note the md5. The program you built is `gwinfo/gwinfo`.
 
 ## 2. Copy it to the gateway
 On your computer, put the program alone into an empty folder, because everything in that folder will be visible on your network. Start a temporary web server there:
