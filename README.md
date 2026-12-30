@@ -17,7 +17,7 @@ One static binary of about 170 kB with the web page built in. It needs nothing e
 | System | memory, storage, Wi-Fi, running programs, restart |
 | Discovery | what the gateway answers, hardware inventory, live MQTT messages, Zigbee signal, connection log, network scan, downloadable report |
 
-**Status:** passes every test on a fake gateway and in a MIPS emulator. An earlier build also ran on a real gateway (LED, beeper, Zigbee, Bluetooth, logs, network scan, alarm state, night light, hardware walk, Zigbee chip, live messages). Switching the alarm mode and counting lost Zigbee messages have **not been confirmed there yet**.
+**Status:** passes every test on a fake gateway and in a MIPS emulator. An earlier build also ran on a real gateway (LED, beeper, Zigbee, Bluetooth, logs, network scan, alarm state, night light, hardware walk, Zigbee chip, live messages). Switching the alarm mode, counting lost Zigbee messages and listing devices by their messages have **not been confirmed there yet**.
 
 ### Requirements
 - a `lumi.gateway.mgl03` with [zvldz's modified firmware](https://github.com/zvldz/mgl03_fw) (developed against 1.5.6_0001, mod 20231031)

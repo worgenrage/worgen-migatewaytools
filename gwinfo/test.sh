@@ -46,6 +46,11 @@ import sys,json;d=json.load(sys.stdin);m,t=str(d['m']),str(d['t']);assert 'AA:BB
 mosquitto_pub -p $MQ -t zigbee/send -m '{"cmd":"heartbeat","params":[{"did":"lumi.a1","zseq":1,"res_list":[{"res_name":"8.0.2007","value":142},{"res_name":"8.0.2036","value":"a2"}]},{"did":"lumi.a2","res_list":[{"res_name":"8.0.2007","value":30}]}]}'; sleep .5
 curl -s "$U/a/link" | python3 -c "
 import sys,json;l={x['did']:x for x in json.load(sys.stdin)['l']};assert len(l)==2 and l['lumi.a1']['lqi']==142 and l['lumi.a1']['parent']=='a2' and l['lumi.a2']['lqi']==30" 2>$T/e && echo "ok   Zigbee signal" || { echo "FAIL Zigbee signal: $(tail -1 $T/e)"; bad=1; }
+# an unknown sensor: joins (network message), states its model, sends temperature; an oversized model name must be refused
+M=00158D00000000B2; for x in "0x0000 0x0013 81B26F" "0x0104 0x0000 18010A0500420B6C756D692E77656174686572" "0x0104 0x0402 18010A00002910" "0x0104 0x0402 18020A0000291009" "0x0104 0x0000 18030A050042FF6C75"; do set -- $x
+  mosquitto_pub -p $MQ -t gw/0C00000000000001/MessageReceived -m "{\"eui64\":\"0x$M\",\"clusterId\":\"$2\",\"profileId\":\"$1\",\"APSPlayload\":\"0x$3\"}"; done; sleep .5
+curl -s "$U/a/link" | python3 -c "
+import sys,json;x={x['did']:x for x in json.load(sys.stdin)['l']}['lumi.158d00000000b2'];assert (x['heard'],x['model'],x['cl'],x['got'],x['lost'])==(1,'lumi.weathe',['0000','0402'],3,0),x" 2>$T/e && echo "ok   device found by its messages" || { echo "FAIL device by messages: $(tail -1 $T/e)"; bad=1; }
 # numbers 62-65 without a hole, a repeat, an answer with a foreign number, then 68 (66 and 67 lost), a manufacturer message 69, a restart at 05
 for x in 1862 1863 1864 1865 1865 1890 1868 1C5F1169 1805; do y=0A; [ $x = 1890 ] && y=01
   mosquitto_pub -p $MQ -t gw/0C00000000000001/MessageReceived -m "{\"sourceAddress\":\"0x6881\",\"eui64\":\"0x00158D0000000001\",\"APSCounter\":\"0xF0\",\"APSPlayload\":\"0x${x}${y}00001000\"}"; done

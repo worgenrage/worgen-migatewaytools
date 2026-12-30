@@ -266,7 +266,7 @@ static void add(typeof(ev[0]) *r, u32 *n, const char *k, int kn, const char *v, 
 	snprintf(e->v, sizeof e->v, "%.*s", vn, v);
 }
 #define NL 24
-static struct Lk { long t; int lqi, rssi, seq; u32 got, lost; char did[40], parent[24]; } lk[NL]; /* what we know of each Zigbee device since startup */
+static struct Lk { long t; int lqi, rssi, seq; u32 got, lost; char did[40], parent[24], model[33]; int heard, ncl; uint16_t cl[10]; } lk[NL]; /* what we know of each Zigbee device since startup */
 static struct Lk *lk_get(const char *d, int dn) {
 	int s = 0;
 	if (dn < 1 || dn >= (int)sizeof lk[0].did) return 0;
@@ -287,6 +287,7 @@ static void link_set(const char *d, int dn, int what, const char *v, int vn) { /
 	if (what == 7) l->lqi = atoi(v);
 	else { if (vn && *v == '"') v++, vn -= 2; snprintf(l->parent, sizeof l->parent, "%.*s", vn > 0 ? vn : 0, v); }
 }
+static unsigned hexat(const char *p, const char *k) { const char *q = strstr(p, k); return q ? strtoul(q + strlen(k), 0, 16) : 0xFFFF; }
 /* gw/EUI/MessageReceived: each device numbers its own Zigbee messages 0-255, so a hole means messages that never arrived */
 static void on_raw(const char *p) {
 	const char *e = strstr(p, "\"eui64\":\"0x"), *a = strstr(p, "\"APSPlayload\":\"0x");
@@ -296,11 +297,30 @@ static void on_raw(const char *p) {
 	if (!e || !a) return;
 	for (e += 11, e += strspn(e, "0"); isxdigit((u8)*e) && n < 21; e++) d[n++] = tolower((u8)*e);
 	a += 17;
-	if (sscanf(a, "%2x", &fc) != 1 || (int)strspn(a, "0123456789abcdefABCDEF") < (fc & 4 ? 10 : 6)) return;
-	if (sscanf(a + (fc & 4 ? 6 : 2), "%2x%2x", &seq, &cmd) != 2) return; /* a manufacturer code comes before the number */
-	if (!(fc & 3) && cmd != 0x0A && cmd != 0 && cmd != 2) return; /* answers repeat the number of the request, not their own */
 	struct Lk *l = lk_get(d, n);
 	if (!l) return;
+	l->heard = 1;
+	if (!hexat(p, "\"profileId\":\"")) return; /* network management (joining and the like): different format, no numbering */
+	unsigned c = hexat(p, "\"clusterId\":\"");
+	int k = 0;
+	while (k < l->ncl && l->cl[k] != c) k++;
+	if (k == l->ncl && k < (int)(sizeof l->cl / sizeof *l->cl) && c < 0xFFFF) l->cl[l->ncl++] = c;
+	if (sscanf(a, "%2x", &fc) != 1 || (int)strspn(a, "0123456789abcdefABCDEF") < (fc & 4 ? 10 : 6)) return;
+	if (sscanf(a + (fc & 4 ? 6 : 2), "%2x%2x", &seq, &cmd) != 2) return; /* a manufacturer code comes before the number */
+	if (!c && !(fc & 7) && (cmd == 0x0A || cmd == 1)) { /* basic cluster, attribute 5: the device states its own model */
+		const char *m = a + 6;
+		unsigned len, x;
+		int ok = cmd == 1 ? !strncmp(m, "05000042", 8) : !strncmp(m, "050042", 6);
+		m += cmd == 1 ? 8 : 6;
+		if (ok && sscanf(m, "%2x", &len) == 1 && len && len < sizeof l->model) {
+			char t[33] = "";
+			unsigned i = 0;
+			for (; i < len && sscanf(m + 2 + 2 * i, "%2x", &x) == 1 && x > 31 && x < 127; i++) t[i] = x;
+			t[i] = 0;
+			if (i == len) memcpy(l->model, t, sizeof t);
+		}
+	}
+	if (!(fc & 3) && cmd != 0x0A && cmd != 0 && cmd != 2) return; /* answers repeat the number of the request, not their own */
 	int gap = l->seq < 0 ? 1 : (int)((seq - l->seq) & 255);
 	if (!gap || gap > 240) return; /* repeated or late message */
 	if (gap <= 20) l->lost += gap - 1; /* a bigger jump is a restarted device */
@@ -673,7 +693,8 @@ static void api_radio(int ask) { /* v=1 sends the read requests; the answers arr
 }
 static void api_link(void) {
 	P("{\"now\":%ld,\"mqtt\":%d,\"l\":[", now(), mqst);
-	for (int i = 0, n = 0; i < NL; i++) if (lk[i].t) { P("%s{\"did\":", n++ ? "," : ""); J(lk[i].did); P(",\"lqi\":%d,\"rssi\":%d,\"got\":%u,\"lost\":%u,\"parent\":", lk[i].lqi, lk[i].rssi, lk[i].got, lk[i].lost); J(lk[i].parent); P(",\"t\":%ld}", lk[i].t); }
+	for (int i = 0, n = 0; i < NL; i++) if (lk[i].t) { P("%s{\"did\":", n++ ? "," : ""); J(lk[i].did); P(",\"lqi\":%d,\"rssi\":%d,\"got\":%u,\"lost\":%u,\"parent\":", lk[i].lqi, lk[i].rssi, lk[i].got, lk[i].lost); J(lk[i].parent); P(",\"t\":%ld,\"heard\":%d,\"model\":", lk[i].t, lk[i].heard); J(lk[i].model);
+		P(",\"cl\":["); for (int k = 0; k < lk[i].ncl; k++) P("%s\"%04x\"", k ? "," : "", lk[i].cl[k]); P("]}"); }
 	P("]}");
 }
 /* connection-related lines of the kernel log (v=0) or the miio_client log (v=1), at most the last 10 kB */
