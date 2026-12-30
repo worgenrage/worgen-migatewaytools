@@ -1,14 +1,14 @@
 #!/bin/bash
-# Needs: gcc, curl, mosquitto, python3 + cryptography. For the MIPS run: qemu-user-static, then MIPS=1 ./test.sh
+# Needs: gcc, curl, mosquitto, python3. For the MIPS run: qemu-user-static, then MIPS=1 ./test.sh
 # All temporary files go to the project's .tmp/test folder. The path is relative on purpose: the program expects short paths.
 cd "$(dirname "$0")" || exit 1; [ -n "$NOBUILD" ] || sh build.sh || exit 1
 # separate folder and ports, so the native and MIPS runs can run at the same time (NOBUILD=1, after one build.sh)
-T=../.tmp/test$MIPS; mkdir -p $T; R=$T/fakegw; P=1810${MIPS:-0}; MI=1543${MIPS:-3}; MQ=1888${MIPS:-5}
-python3 ../tests/fake_gateway.py $R $MI >$T/fakegw.log 2>&1 & A=$!
+T=../.tmp/test$MIPS; mkdir -p $T; R=$T/fakegw; P=1810${MIPS:-0}; MQ=1888${MIPS:-5}
+python3 ../tests/fake_gateway.py $R >$T/fakegw.log 2>&1 & A=$!
 mosquitto -p $MQ >/dev/null 2>&1 & B=$!
 sleep 1
 if [ -n "$MIPS" ]; then BIN="$(command -v qemu-mipsel-static || command -v qemu-mipsel) -cpu 24Kc ./gwinfo"; else gcc -g -fsanitize=address,undefined -w -o $T/gwinfo-native gwinfo.c || exit 1; BIN=$T/gwinfo-native; fi
-$BIN -p $P -r $R -i lo -m $MI -q $MQ 2>$T/gwinfo.log & C=$!
+$BIN -p $P -r $R -i lo -q $MQ 2>$T/gwinfo.log & C=$!
 trap 'kill $A $B $C 2>/dev/null' EXIT
 sleep 2
 kill -0 $A && kill -0 $B && kill -0 $C || { echo "FAIL: not everything started, see $T/*.log"; exit 1; }
@@ -26,7 +26,7 @@ ck "correct password" "$(li 't%C3%A9st%20p%C3%A4ssword%3A%201%25')" '"ok":1'
 K=$(sed -n 's/^Set-Cookie: gw=\([0-9a-f]*\);.*/\1/p' $T/hdr)
 curl() { command curl -H "Cookie: gw=$K" "$@"; }
 mosquitto_pub -p $MQ -t zigbee/send -m '{"cmd":"report","did":"lumi.a1","params":[{"res_name":"13.1.85","value":1}]}'; sleep .5
-for p in sys wifi procs zb ble ctl hw methods link "log?v=0" "log?v=1" "ask?v=0" "ask?v=1" "probe?v=3" sniff lan "live?v=0"; do
+for p in sys wifi procs zb ble ctl hw walk methods link "log?v=0" "log?v=1" "ask?v=0" "ask?v=1" "probe?v=3" sniff lan "live?v=0"; do
   curl -s -m 15 "$U/a/$p" | python3 -c "
 import sys,json;s=sys.stdin.read();json.loads(s);assert 'SECRET' not in s,'SECRET LEAKED'" 2>$T/e && echo "ok   $p" || { echo "FAIL $p: $(tail -1 $T/e)"; bad=1; }
 done
@@ -51,12 +51,20 @@ import sys,json;k,m,t=[json.loads(x) for x in sys.stdin];r=m['r']
 assert k['hit']==1 and k['all']==2 and 'Deauthenticated by AP - AA:BB:CC:DD:EE:FF' in k['r'],k
 assert m['hit']==6 and 'reason 15' in r and 'ping ok VISIBLE' in r and 'SECRET' not in r and '00 11' not in r and '0011' not in r,r
 assert 't' not in m and 'SECRET' in t['t'] and 'SECRET' not in t['r']" 2>$T/e && echo "ok   connection log" || { echo "FAIL connection log: $(tail -1 $T/e)"; bad=1; }
+for v in $(seq 0 19); do curl -s "$U/a/ask?v=$v"; echo; done | python3 -c "
+import sys,json;a=[json.loads(x) for x in sys.stdin];assert len(a)==20
+assert [i for i,x in enumerate(a) if not x['ok']]==[3] and 'timeout' in a[3]['r'],a" 2>$T/e && echo "ok   every query reaches its program" || { echo "FAIL queries: $(tail -1 $T/e)"; bad=1; }
+ck "alarm mode" "$(curl -s -X POST -H 'X-Gw: 1' "$U/do/arm?v=2" | cut -c1-8)$(curl -s "$U/a/ctl" | grep -c '"piid..:1,."code..:0,."value..:2\|"piid..:1,."value..:2')" '{"ok":1,1'
+curl -s "$U/a/walk" | python3 -c "
+import sys,json;w=json.load(sys.stdin)
+assert ['platform','serial8250','serial8250','platform:serial8250'] in w['bus'] and w['cls']==[['tty','ttyS1','serial8250','']],w
+assert w['use']==[['basic_app','ttyS1']] and w['chips']==[['gpiochip0','rtl-gpio','0','32']] and '16550A' in w['uart'],w" 2>$T/e && echo "ok   hardware walk" || { echo "FAIL hardware walk: $(tail -1 $T/e)"; bad=1; }
 for h in "127.0.0.1:$P 200" "localhost 200" "localhost:$P 200" "localhost.example.com 403" "localhostx:$P 403" "example.com 403"; do
   [ "$(curl -s -o /dev/null -w '%{http_code}' -H "Host: ${h% *}" "$U/a/methods")" = "${h#* }" ] && echo "ok   host: ${h% *}" || { echo "FAIL host: ${h% *}"; bad=1; }
 done
 curl -s -X POST -H 'X-Gw: 1' "$U/do/led?v=5" >/dev/null; [ "$(cat $R/sys/class/gpio/gpio{57,56,54}/value | tr -d '\n')" = 101 ] || [ "$(head -qc1 $R/sys/class/gpio/gpio{57,56,54}/value)" = 101 ] && echo "ok   LED" || { echo "FAIL LED"; bad=1; }
 curl -s -X POST -H 'X-Gw: 1' "$U/do/logout" >/dev/null; ck "blocked after logout" "$(st -H "Cookie: gw=$K" "$U/a/sys")" 401
-kill $C; wait $C 2>/dev/null; rm $R/data/gwinfo.pass; $BIN -p $P -r $R -i lo -m $MI -q $MQ 2>>$T/gwinfo.log & C=$!; sleep 1.5
+kill $C; wait $C 2>/dev/null; rm $R/data/gwinfo.pass; $BIN -p $P -r $R -i lo -q $MQ 2>>$T/gwinfo.log & C=$!; sleep 1.5
 ck "no login without a password file" "$(li '')$(st "$U/a/sys")" '"ok":0401'
 [ -s $T/gwinfo.log ] && { cat $T/gwinfo.log; bad=1; }
 [ $bad = 0 ] && echo "ALL OK" || exit 1

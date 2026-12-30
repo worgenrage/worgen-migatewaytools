@@ -69,8 +69,9 @@ Other pins in the scripts 📦: 31 resets the Bluetooth chip, 18 resets the Zigb
 ## Internal messages
 Addresses in `miio_agent` 🌐 (openmiio_agent): 1 `basic_gw`, 2 Bluetooth, 4 Zigbee, 8 HomeKit, 16 automation, 32 `basic_app`, 128 central.
 
-- **Beeper** ❓: `{"id":1,"_to":1,"method":"local.status","params":"start_alarm,SECONDS,1-3"}`, to stop: `stop_alarm`. Sound patterns in the firmware 📦: `alarm_long_one`, `alarm_short_one`, `alarm_short_two`.
-- **Local miIO** ❓: UDP 54321, token in `/data/miio/device.token` (16 raw bytes), did in `/data/miio/device.conf`.
+- **Beeper** ✅: `{"id":1,"_to":1,"method":"local.status","params":"start_alarm,SECONDS,1-3"}`, to stop: `stop_alarm`. Sound patterns in the firmware 📦: `alarm_long_one`, `alarm_short_one`, `alarm_short_two`.
+- **Properties through the hub** 📦 (tested in an emulator with the stock `miio_agent` and `basic_app`, ❓ on the device): connect to the socket (`SOCK_SEQPACKET`), send `{"method":"bind","address":64}`, then `{"id":1,"_to":32,"method":"get_properties","params":[{"did":"…","siid":3,"piid":1}]}`. The reply is `{"id":1,"result":[{"code":0,…,"value":0}],"_from":32}`. Without `bind` no reply arrives. 3.1, 3.11 and 6.6 answered.
+- **Local miIO** ✅ does not answer `gwinfo` on 127.0.0.1 (0 of 24 queries, 0 properties): UDP 54321, token in `/data/miio/device.token` (16 raw bytes), did in `/data/miio/device.conf`.
 
 ### Properties (siid.piid) 🌐 ❓
 | Number | Meaning |
@@ -86,7 +87,7 @@ Addresses in `miio_agent` 🌐 (openmiio_agent): 1 `basic_gw`, 2 Bluetooth, 4 Zi
 ⚠️ **Pressing the button 10 times quickly is a factory reset.**
 
 ### Promising message names 📦 ❓
-Queries, tried one by one by `gwinfo`: `miIO.info`, `miIO.get_all_rules`, `miIO.get_mijia_local_auto_ver`, `miIO.ble_gateway_state`, `miIO.ble_gateway_version`, `get_arming_state`, `get_zigbee_channel`, `get_transmit_power`, `get_device_list` and others.
+Queries, tried one by one by `gwinfo`, each sent to the program that registers it: `miIO.get_all_rules`, `miIO.get_mijia_local_auto_ver`, `miIO.ble_gateway_state`, `miIO.ble_gateway_version`, `get_arming_state`, `get_zigbee_channel`, `get_transmit_power`, `get_device_list` and others.
 For later: `miIO.local_scene_run` (starts a rule), its parameters are unknown.
 These may return keys, **do not query them**: `_sync.ble_mesh_ctl_appkey_get`, `_sync.ble_mesh_ctl_netkey_get`, `get_device_token`, `get_device_key`, `get_device_pincode`.
 
@@ -95,13 +96,21 @@ The file paths and both Bluetooth tables used by `gwinfo` match the firmware. Of
 - **Not real messages**, the names only occur in log texts or library code: `get_arming_state`, `get_mem`, `get_delay`, `get_timer`, `get_time`.
 - **Wrong name:** `get_hk_ver` is registered as `test.get_hk_ver` by `homekitserver`.
 
-Both are fixed. New in `gwinfo`, none confirmed on the device yet ❓:
+Both are fixed. `miIO.info`, `miIO.bind_stat`, `get_fw_ver` and `get_miio_client_ver` were removed: only `miio_client` handles them.
+
+New in `gwinfo` (❓ unless marked ✅):
 | Source | What it may give |
 |---|---|
 | `miIO.get_all_lan_devices` (`mijia_automation`) | Xiaomi devices on the network; may contain tokens |
-| kernel log | the Wi-Fi driver has messages such as `Deauthenticated by AP`, `Disassociated by AP`, `Associate to AP successfully` |
-| `/var/log/miio_client.log` | `OFFLINE reason 10` gateway, `15` DNS, `20` internet, `30` cloud connection. Stock runs with `-l 4`, the least verbose level, so it may be nearly empty |
-| `res_name` 8.0.2007, 8.0.2036 on `zigbee/send` 🌐 | link quality, parent device; expected in `"cmd":"heartbeat"` messages (`params[].res_list[]`) |
+| kernel log ✅ | works on the device; the Wi-Fi driver has messages such as `Deauthenticated by AP`, `Disassociated by AP`, `Associate to AP successfully` |
+| `/var/log/miio_client.log` | `OFFLINE reason 10` gateway, `15` DNS, `20` internet, `30` cloud connection. Stock runs with `-l 4`, the least verbose level, and on the device it had 10 lines, none about the connection ✅ |
+| `res_name` 8.0.2007 ✅, 8.0.2036 on `zigbee/send` 🌐 | link quality works on the device (180–228 of 255); the parent stayed empty; expected in `"cmd":"heartbeat"` messages (`params[].res_list[]`) |
+
+### Real hardware discovery ✅📦
+- `/dev` is misleading: the stock image contains ready-made nodes (`sda1`–`sda15`, `mmcblk0`…) without any such hardware. Sysfs (`/sys/bus/*/devices`, `/sys/class/*/*/device`) lists only what the kernel registered.
+- On this chip most parts are described in the kernel by the board code, not detected electrically. A chip on I2C or a serial port without a driver does not show up; which program holds a port open (`/proc/PID/fd`) hints at what is behind it.
+- Device interrupts over 87 days: serial lines 17, 46 and 47 are in use, both `i2c_designware` lines are at 0, so I2C (HomeKit chip) was not used through interrupts.
+- The only real probe for unknown chips would be an I2C bus scan. It talks to the chips, so `gwinfo` does not do it.
 
 Further sources, not used yet ❓:
 | Source | What it may give |
@@ -130,7 +139,7 @@ Further sources, not used yet ❓:
 - `gateway_authed_table(macpid, mac, pid, token, did, beaconkey)`: the MAC is byte-reversed
 - `mesh_device_v3(did, mac, pdid, …)`, `mesh_pdid_v3(pdid, product_name)`
 
-❓ We do not know whether any device is paired. The user has two thermometers:
+The user has two thermometers, both are in the database ✅:
 - **LYWSD02MMC** (large, e-ink clock), stock firmware. Pid: 1115, 5860 or 9538. It cannot be reflashed over the air, only with a programmer.
 - **LYWSD03MMC** (small), pvvx v59 firmware, advertising BTHome. The gateway is not expected to understand it; the `MIJIA` advertising type with the old bindkey may work.
 
@@ -138,15 +147,15 @@ Further sources, not used yet ❓:
 Exposes: light (brightness, colour temperature), switch, curtain, motion, contact, water, smoke and light sensors, button, security system.
 
 ## Wi-Fi ✅
-Drops about every 90 minutes and comes back within 1–2 seconds. The group key is TKIP, so the router is in mixed WPA/WPA2 mode. WPA2 (AES only) is recommended. The cause of the drops is unknown.
+Drops every 90 minutes almost exactly (about 5403–5408 s after each reconnection) and comes back within 1–2 seconds. The kernel log says `Deauthenticated by AP` for some drops and `Roaming...` for the others, in the same rhythm. So the access point ends the connection, which points to a timer there (session or key lifetime), not to a weak signal. The group key is TKIP, so the router is in mixed WPA/WPA2 mode. WPA2 (AES only) is recommended. The setting responsible is not known yet.
 
 ## Open questions
-- [ ] Does `gwinfo` start and stay stable on the device? How much memory does it use?
-- [ ] Does local miIO answer with the token?
-- [ ] Does the beeper sound through the stock `miio_agent`?
-- [ ] Is there a Bluetooth or Mesh device in the database?
+- [x] `gwinfo` starts on the device and uses about 0.3 MB; LED, beeper, Zigbee, Bluetooth, logs and network scan work. Long-term stability is still open.
+- [x] Local miIO does not answer on 127.0.0.1.
+- [x] The beeper sounds through the stock `miio_agent`.
+- [x] Two Bluetooth devices are paired: pid 5860 (LYWSD02MMC) and pid 1371 (LYWSD03MMC, probably an old entry, as it now runs pvvx). No Mesh devices.
 - [ ] Which messages and properties does it answer?
-- [ ] Are there LED lamps on the network (Yeelight or miIO)?
+- [x] There is a Xiaomi MiSmart LED ceiling light (450) on the network, and at least two other Xiaomi devices.
 
 ## 1.5.7_0001 (mod 20251016) compared to 1.5.6_0001 📦
 Analysis only, based on the unpacked files and the strings in them (2026-12-30). The device runs 1.5.6.

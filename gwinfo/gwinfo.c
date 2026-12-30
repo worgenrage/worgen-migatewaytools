@@ -27,7 +27,7 @@
 typedef uint8_t u8;
 typedef uint32_t u32;
 static const char *ROOT = "", *IFACE = "wlan0";
-static int MIPORT = 54321, MQPORT = 1883;
+static int MQPORT = 1883;
 
 /* ---------- output ---------- */
 static char out[49152];
@@ -59,6 +59,7 @@ static void Jn(const char *s, size_t n) { /* JSON string */
 	P("\"");
 }
 static void J(const char *s) { Jn(s, strlen(s)); }
+static int first; /* no comma before the first list item */
 static long now(void) { return time(0); }
 
 static int rd(const char *p, char *b, int n) {
@@ -114,149 +115,40 @@ static int run(char *const av[], char *b, int n, int ms) {
 	return t;
 }
 
-/* ---------- MD5 and AES-128 ---------- */
-static void md5(const u8 *m, size_t len, u8 d[16]) {
-	static const u8 S[] = {7,12,17,22,5,9,14,20,4,11,16,23,6,10,15,21};
-	static const u32 K[] = {
-	0xd76aa478,0xe8c7b756,0x242070db,0xc1bdceee,0xf57c0faf,0x4787c62a,0xa8304613,0xfd469501,0x698098d8,0x8b44f7af,0xffff5bb1,0x895cd7be,0x6b901122,0xfd987193,0xa679438e,0x49b40821,
-	0xf61e2562,0xc040b340,0x265e5a51,0xe9b6c7aa,0xd62f105d,0x02441453,0xd8a1e681,0xe7d3fbc8,0x21e1cde6,0xc33707d6,0xf4d50d87,0x455a14ed,0xa9e3e905,0xfcefa3f8,0x676f02d9,0x8d2a4c8a,
-	0xfffa3942,0x8771f681,0x6d9d6122,0xfde5380c,0xa4beea44,0x4bdecfa9,0xf6bb4b60,0xbebfbc70,0x289b7ec6,0xeaa127fa,0xd4ef3085,0x04881d05,0xd9d4d039,0xe6db99e5,0x1fa27cf8,0xc4ac5665,
-	0xf4292244,0x432aff97,0xab9423a7,0xfc93a039,0x655b59c3,0x8f0ccc92,0xffeff47d,0x85845dd1,0x6fa87e4f,0xfe2ce6e0,0xa3014314,0x4e0811a1,0xf7537e82,0xbd3af235,0x2ad7d2bb,0xeb86d391};
-	u32 h[4] = {0x67452301,0xefcdab89,0x98badcfe,0x10325476};
-	size_t tot = (len + 8) / 64 * 64 + 64;
-	for (size_t o = 0; o < tot; o += 64) {
-		u32 w[16] = {0}, a = h[0], b = h[1], c = h[2], e = h[3];
-		for (int i = 0; i < 64; i++) {
-			size_t q = o + i;
-			u8 v = q < len ? m[q] : q == len ? 0x80 : q >= tot - 8 && q < tot - 4 ? (u8)((u32)len << 3 >> (8 * (q - tot + 8))) : 0;
-			w[i / 4] |= (u32)v << (8 * (i % 4));
-		}
-		for (int i = 0; i < 64; i++) {
-			u32 f; int g;
-			if (i < 16) f = (b & c) | (~b & e), g = i;
-			else if (i < 32) f = (e & b) | (~e & c), g = (5 * i + 1) % 16;
-			else if (i < 48) f = b ^ c ^ e, g = (3 * i + 5) % 16;
-			else f = c ^ (b | ~e), g = 7 * i % 16;
-			f += a + K[i] + w[g];
-			int s = S[i / 16 * 4 + i % 4];
-			a = e; e = c; c = b; b += f << s | f >> (32 - s);
-		}
-		h[0] += a; h[1] += b; h[2] += c; h[3] += e;
-	}
-	for (int i = 0; i < 16; i++) d[i] = h[i / 4] >> (8 * (i % 4));
-}
-static u8 sb[256], ib[256], rk[176];
-static u8 xt(u8 x) { return x << 1 ^ (x >> 7) * 0x1b; }
-static u8 mul(u8 a, u8 b) { u8 r = 0; for (; b; b >>= 1, a = xt(a)) if (b & 1) r ^= a; return r; }
-static void aes_key(const u8 *k) {
-	if (!sb[0]) {
-		u8 p = 1, q = 1;
-		do {
-			p = p ^ xt(p);
-			q ^= q << 1; q ^= q << 2; q ^= q << 4; if (q & 128) q ^= 9;
-			sb[p] = q ^ (u8)(q << 1 | q >> 7) ^ (u8)(q << 2 | q >> 6) ^ (u8)(q << 3 | q >> 5) ^ (u8)(q << 4 | q >> 4) ^ 0x63;
-		} while (p != 1);
-		sb[0] = 0x63;
-		for (int i = 0; i < 256; i++) ib[sb[i]] = i;
-	}
-	memcpy(rk, k, 16);
-	u8 rc = 1;
-	for (int i = 16; i < 176; i += 4) {
-		u8 t[4];
-		memcpy(t, rk + i - 4, 4);
-		if (i % 16 == 0) { u8 z = t[0]; t[0] = sb[t[1]] ^ rc; t[1] = sb[t[2]]; t[2] = sb[t[3]]; t[3] = sb[z]; rc = xt(rc); }
-		for (int j = 0; j < 4; j++) rk[i + j] = rk[i + j - 16] ^ t[j];
-	}
-}
-static void aes_block(u8 *s, int dec) {
-	u8 t[16];
-	#define ARK(r) for (int i = 0; i < 16; i++) s[i] ^= rk[(r) * 16 + i]
-	if (!dec) {
-		ARK(0);
-		for (int r = 1; r <= 10; r++) {
-			for (int i = 0; i < 16; i++) t[i] = sb[s[(i + 4 * (i % 4)) % 16]];
-			for (int c = 0; c < 16; c += 4) for (int j = 0; j < 4; j++)
-				s[c + j] = r == 10 ? t[c + j] : xt(t[c + j]) ^ xt(t[c + (j + 1) % 4]) ^ t[c + (j + 1) % 4] ^ t[c + (j + 2) % 4] ^ t[c + (j + 3) % 4];
-			ARK(r);
-		}
-	} else {
-		ARK(10);
-		for (int r = 9; r >= 0; r--) {
-			for (int i = 0; i < 16; i++) t[(i + 4 * (i % 4)) % 16] = ib[s[i]];
-			memcpy(s, t, 16);
-			ARK(r);
-			if (r) for (int c = 0; c < 16; c += 4) {
-				memcpy(t, s + c, 4);
-				for (int j = 0; j < 4; j++) s[c + j] = mul(t[j], 14) ^ mul(t[(j + 1) % 4], 11) ^ mul(t[(j + 2) % 4], 13) ^ mul(t[(j + 3) % 4], 9);
-			}
-		}
-	}
-}
-
-/* ---------- miIO: the gateway's own local protocol ---------- */
+/* ---------- internal message hub: the stock programs answer here ---------- */
+enum { ME = 1 << 20, BLE = 2, ZIGBEE = 4, HOMEKIT = 8, RULES = 16, APP = 32 }; /* addresses in miio_agent; ours is unused by the firmware */
 static char ans[8192];
 static const char *mierr;
-static const u8 HELLO[32] = {0x21,0x31,0,0x20,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255};
+static long ms_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000 + t.tv_nsec / 1000000; }
 
-static int miio(const char *method, const char *params) { /* the JSON reply is in ans */
+static int hub(int to, const char *method, const char *params) { /* the JSON reply is in ans; 0: result, 1: error reply, -1: none */
 	static u32 seq;
-	u8 tk[64], b[1100], key[16], iv[16], x[32], h[32];
-	int n = rd("/data/miio/device.token", (char *)tk, sizeof tk);
-	if (n < 16) { mierr = "cannot read the token"; return -1; }
-	int s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
-	struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = htons(MIPORT), .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
-	struct timeval tv = {1, 500000};
-	setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
-	connect(s, (void *)&a, sizeof a);
-	mierr = "no response";
-	if (send(s, HELLO, 32, 0) != 32 || recv(s, h, 32, 0) < 32) { close(s); return -1; }
-	md5(tk, 16, key);
-	memcpy(x, key, 16); memcpy(x + 16, tk, 16);
-	md5(x, 32, iv);
-	aes_key(key);
+	char m[1100];
+	struct sockaddr_un u = {.sun_family = AF_UNIX};
+	snprintf(u.sun_path, sizeof u.sun_path, "%s/tmp/miio_agent.socket", ROOT);
+	int s = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+	mierr = "the internal channel is unavailable";
+	if (s < 0 || connect(s, (void *)&u, sizeof u)) { if (s >= 0) close(s); return -1; }
 	u32 id = (now() % 100000) * 1000 + ++seq % 1000;
-	n = snprintf((char *)b + 32, 1000, "{\"id\":%u,\"method\":\"%s\",\"params\":%s}", id, method, params) + 1;
-	if (n > 990) { close(s); mierr = "request too long"; return -1; }
-	int pad = 16 - n % 16;
-	memset(b + 32 + n, pad, pad);
-	n += pad;
-	memcpy(x, iv, 16);
-	for (int i = 0; i < n; i += 16) {
-		for (int j = 0; j < 16; j++) b[32 + i + j] ^= x[j];
-		aes_block(b + 32 + i, 0);
-		memcpy(x, b + 32 + i, 16);
-	}
-	memcpy(b, "\x21\x31\0\0\0\0\0\0", 8);
-	b[2] = (n + 32) >> 8; b[3] = n + 32;
-	memcpy(b + 8, h + 8, 8);
-	memcpy(b + 16, tk, 16);
-	md5(b, n + 32, h);
-	memcpy(b + 16, h, 16);
-	send(s, b, n + 32, 0);
-	for (int tries = 0; tries < 4; tries++) {
+	int n = snprintf(m, sizeof m, "{\"method\":\"bind\",\"address\":%d}", ME); /* without this no reply arrives */
+	int ok = send(s, m, n, MSG_NOSIGNAL) == n;
+	n = snprintf(m, sizeof m, "{\"id\":%u,\"_to\":%d,\"method\":\"%s\",\"params\":%s}", id, to, method, params);
+	if (n >= (int)sizeof m) { close(s); mierr = "request too long"; return -1; }
+	ok = ok && send(s, m, n, MSG_NOSIGNAL) == n;
+	mierr = "no response";
+	long end = ms_now() + (to == ZIGBEE ? 4000 : 2000), left; /* Zigbee queries go all the way to the radio chip */
+	while (ok && (left = end - ms_now()) > 0) {
+		struct pollfd f = {s, POLLIN, 0};
+		if (poll(&f, 1, left) <= 0) break;
 		n = recv(s, ans, sizeof ans - 1, 0);
-		if (n < 0) break;
-		if (n < 48 || n % 16) continue;
-		memcpy(x, iv, 16);
-		n -= 32;
-		memmove(ans, ans + 32, n);
-		for (int i = 0; i < n; i += 16) {
-			u8 c[16];
-			memcpy(c, ans + i, 16);
-			aes_block((u8 *)ans + i, 1);
-			for (int j = 0; j < 16; j++) ans[i + j] ^= x[j];
-			memcpy(x, c, 16);
+		if (n <= 0) break;
+		ans[n] = 0;
+		if (strstr(ans, "\"method\":")) continue; /* a request or notification, not a reply */
+		for (char *q = ans; (q = strstr(q, "\"id\":"));) if ((u32)strtoul(q += 5, 0, 10) == id) {
+			close(s);
+			mierr = 0;
+			return strstr(ans, "\"error\":") && !strstr(ans, "\"result\":");
 		}
-		pad = (u8)ans[n - 1];
-		if (pad < 1 || pad > 16) continue;
-		ans[n - pad] = 0;
-		char q[32];
-		snprintf(q, sizeof q, "\"id\":%u", id);
-		char *sp = strstr(ans, "\"id\":");
-		if (!sp || (u32)strtoul(sp + 5, 0, 10) != id) continue;
-		close(s);
-		mierr = 0;
-		return strstr(ans, "\"error\":") && !strstr(ans, "\"result\":");
 	}
 	close(s);
 	return -1;
@@ -521,7 +413,6 @@ static void find_cb(Col *c, int k, void *u) {
 	struct F *f = u;
 	if (k >= 4 && c[0].len == 5 && !memcmp(c[0].s, "table", 5) && c[1].len == (int)strlen(f->n) && !memcmp(c[1].s, f->n, c[1].len)) f->root = c[3].num;
 }
-static int first;
 static void ble_cb(Col *c, int k, void *u) {
 	if (k < 3 || c[1].len != 12) return;
 	char m[18], pd[12];
@@ -660,7 +551,7 @@ static void api_zb(void) {
 	free(b);
 	P("]");
 }
-static void emit(int r) { /* print a miIO reply */
+static void emit(int r) { /* print the reply of a stock program */
 	P("{\"ok\":%d", r == 0);
 	if (raw && r >= 0) { P(",\"t\":"); J(ans); }
 	P(",\"r\":");
@@ -674,7 +565,7 @@ static void api_ctl(void) {
 	static const int pi[] = {1, 9, 10, 11, 22};
 	for (int i = 0; i < 5; i++) n += snprintf(p + n, sizeof p - n, ",{\"did\":\"%s\",\"siid\":3,\"piid\":%d}", did(), pi[i]);
 	snprintf(p + n, sizeof p - n, "]");
-	emit(miio("get_properties", p));
+	emit(hub(APP, "get_properties", p));
 }
 static void api_probe(int si) { /* which properties exist? read-only */
 	P("[");
@@ -683,19 +574,22 @@ static void api_probe(int si) { /* which properties exist? read-only */
 		int n = 0;
 		for (int i = 1; i <= 10; i++) n += snprintf(p + n, sizeof p - n, "%s{\"did\":\"%s\",\"siid\":%d,\"piid\":%d}", i > 1 ? "," : "[", did(), si, c * 10 + i);
 		snprintf(p + n, sizeof p - n, "]");
-		int r = miio("get_properties", p);
+		int r = hub(APP, "get_properties", p);
 		P("%s", c ? "," : "");
 		emit(r);
 		if (r < 0) break;
 	}
 	P("]");
 }
-/* query messages only; the page cannot send anything else */
-static const char *Q[] = {"miIO.info", "miIO.get_ota_state", "miIO.get_ota_progress", "miIO.get_time_info", "miIO.get_all_rules", "miIO.get_mijia_local_auto_ver",
-	"miIO.query_scene_timestamp", "miIO.ble_gateway_state", "miIO.ble_gateway_version", "miIO.ble_mesh_relay_get", "miIO.ble_mesh_ttl_get", "miIO.ble_mesh_frnd_get",
-	"miIO.bind_stat", "miIO.get_all_lan_devices", "get_timezone", "get_fw_ver", "get_zigbee_channel", "get_zigbee_version", "get_transmit_power", "get_coordinator_info",
-	"get_device_list", "test.get_hk_ver", "get_miio_client_ver", "get_common_lib_version", 0};
-static void api_methods(void) { P("["); for (int i = 0; Q[i]; i++) { P("%s", i ? "," : ""); J(Q[i]); } P("]"); }
+/* query messages only; the page cannot send anything else. Each goes to the program that registered it. */
+static const struct { int to; const char *m; } Q[] = {
+	{ZIGBEE, "get_coordinator_info"}, {ZIGBEE, "get_zigbee_channel"}, {ZIGBEE, "get_zigbee_version"}, {ZIGBEE, "get_transmit_power"}, {ZIGBEE, "get_device_list"}, {ZIGBEE, "get_timezone"},
+	{ZIGBEE, "miIO.get_ota_state"}, {ZIGBEE, "miIO.get_ota_progress"},
+	{BLE, "miIO.ble_gateway_state"}, {BLE, "miIO.ble_gateway_version"}, {BLE, "miIO.ble_mesh_relay_get"}, {BLE, "miIO.ble_mesh_ttl_get"}, {BLE, "miIO.ble_mesh_frnd_get"}, {BLE, "get_common_lib_version"},
+	{RULES, "miIO.get_time_info"}, {RULES, "miIO.get_all_rules"}, {RULES, "miIO.get_mijia_local_auto_ver"}, {RULES, "miIO.query_scene_timestamp"}, {RULES, "miIO.get_all_lan_devices"},
+	{HOMEKIT, "test.get_hk_ver"}};
+enum { NQ = sizeof Q / sizeof *Q };
+static void api_methods(void) { P("["); for (int i = 0; i < NQ; i++) { P("%s", i ? "," : ""); J(Q[i].m); } P("]"); }
 
 static void api_link(void) {
 	P("{\"now\":%ld,\"mqtt\":%d,\"l\":[", now(), mqst);
@@ -782,7 +676,95 @@ static void api_hw(void) { /* hardware and system inventory */
 	P("}");
 }
 
+/* what the kernel has really found: no guessing, only links and attributes the kernel itself maintains */
+static const char *base(const char *p) { /* last part of a link's target, or "" */
+	static char b[256];
+	char f[300];
+	snprintf(f, sizeof f, "%s%s", ROOT, p);
+	int n = readlink(f, b, sizeof b - 1);
+	b[n > 0 ? n : 0] = 0;
+	char *s = strrchr(b, '/');
+	return s ? s + 1 : b;
+}
+static void subdirs(const char *dir, int depth, void (*cb)(const char *, const char *, const char *)) { /* cb(path, group, name) for /dir/group[/devices]/name */
+	char f[300], g[200];
+	snprintf(f, sizeof f, "%s%s", ROOT, dir);
+	DIR *d = opendir(f), *k;
+	struct dirent *e, *x;
+	while (d && (e = readdir(d))) {
+		if (*e->d_name == '.' || snprintf(g, sizeof g, "%s/%.60s%s", dir, e->d_name, depth ? "/devices" : "") >= (int)sizeof g) continue;
+		snprintf(f, sizeof f, "%s%s", ROOT, g);
+		if (!(k = opendir(f))) continue;
+		while ((x = readdir(k)) && on < sizeof out - 16384) if (*x->d_name != '.') {
+			snprintf(f, sizeof f, "%s/%.90s", g, x->d_name);
+			cb(f, e->d_name, x->d_name);
+		}
+		closedir(k);
+	}
+	if (d) closedir(d);
+}
+static void bus_cb(const char *p, const char *bus, const char *name) {
+	static const char *at[] = {"product", "model", "name", "modalias", "type", 0};
+	char f[340], b[120] = "";
+	for (int i = 0; at[i] && !*b; i++) { snprintf(f, sizeof f, "%s/%s", p, at[i]); rd(f, b, sizeof b); b[strcspn(b, "\n")] = 0; }
+	snprintf(f, sizeof f, "%s/driver", p);
+	P("%s[", first++ ? "," : ""); J(bus); P(","); J(name); P(","); J(base(f)); P(","); J(b); P("]");
+}
+static void cls_cb(const char *p, const char *cls, const char *name) {
+	char f[340], hw[100];
+	snprintf(f, sizeof f, "%s/device", p);
+	snprintf(hw, sizeof hw, "%.99s", base(f));
+	if (!*hw) return; /* purely software device */
+	snprintf(f, sizeof f, "%s/device/driver", p);
+	P("%s[", first++ ? "," : ""); J(cls); P(","); J(name); P(","); J(hw); P(","); J(base(f)); P("]");
+}
+static void api_walk(void) {
+	char f[300], b[3000];
+	struct dirent *e, *x;
+	P("{\"bus\":["); first = 0; subdirs("/sys/bus", 1, bus_cb);
+	P("],\"cls\":["); first = 0; subdirs("/sys/class", 0, cls_cb);
+	P("],\"chips\":[");
+	first = 0;
+	snprintf(f, sizeof f, "%s/sys/class/gpio", ROOT);
+	DIR *d = opendir(f), *k;
+	while (d && (e = readdir(d))) if (!strncmp(e->d_name, "gpiochip", 8)) {
+		static const char *at[] = {"label", "base", "ngpio"};
+		P("%s[", first++ ? "," : ""); J(e->d_name);
+		for (int i = 0; i < 3; i++) { snprintf(f, sizeof f, "/sys/class/gpio/%.30s/%s", e->d_name, at[i]); rd(f, b, 60); b[strcspn(b, "\n")] = 0; P(","); J(b); }
+		P("]");
+	}
+	if (d) closedir(d);
+	P("],\"use\":["); /* which program holds which device open */
+	first = 0;
+	snprintf(f, sizeof f, "%s/proc", ROOT);
+	d = opendir(f);
+	while (d && (e = readdir(d))) if (isdigit((u8)*e->d_name)) {
+		char seen[600] = " ";
+		snprintf(f, sizeof f, "%s/proc/%.12s/fd", ROOT, e->d_name);
+		if (!(k = opendir(f))) continue;
+		while ((x = readdir(k)) && on < sizeof out - 14000) {
+			char t[80], q[90];
+			snprintf(f, sizeof f, "%s/proc/%.12s/fd/%.12s", ROOT, e->d_name, x->d_name);
+			int n = readlink(f, t, sizeof t - 1);
+			t[n > 0 ? n : 0] = 0;
+			if (strncmp(t, "/dev/", 5) || strstr("null zero console tty random urandom ptmx log ", t + 5) || !strncmp(t, "/dev/pts", 8)) continue;
+			snprintf(q, sizeof q, " %s ", t + 5);
+			if (strstr(seen, q) || strlen(seen) + strlen(q) >= sizeof seen) continue;
+			strcat(seen, q + 1);
+			snprintf(f, sizeof f, "/proc/%.12s/comm", e->d_name); rd(f, b, 40); b[strcspn(b, "\n")] = 0;
+			P("%s[", first++ ? "," : ""); J(b); P(","); J(t + 5); P("]");
+		}
+		closedir(k);
+	}
+	if (d) closedir(d);
+	P("]");
+	static const char *t[] = {"uart", "/proc/tty/driver/serial", "mem", "/proc/iomem", "part", "/proc/partitions", 0};
+	for (int i = 0; t[i]; i += 2) { rd(t[i + 1], b, sizeof b); P(",\"%s\":", t[i]); J(b); }
+	P("}");
+}
+
 /* ---------- network discovery ---------- */
+static const u8 HELLO[32] = {0x21,0x31,0,0x20,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255}; /* miIO greeting, other devices answer it */
 static void row(struct in_addr ip, const char *src, const char *txt, int n) {
 	P("%s[", first++ ? "," : ""); J(inet_ntoa(ip)); P(","); J(src); P(","); Jn(txt, n); P("]");
 }
@@ -916,10 +898,10 @@ static void act(const char *c, int v) {
 		P("{\"ok\":%d,\"r\":\"%s\"}", ok, ok ? "" : "cannot write the LED pins");
 	} else if (!strcmp(c, "night") && (v == 0 || v == 1)) {
 		snprintf(p, sizeof p, "[{\"did\":\"%s\",\"siid\":6,\"piid\":6,\"value\":%d}]", did(), v);
-		emit(miio("set_properties", p));
+		emit(hub(APP, "set_properties", p));
 	} else if (!strcmp(c, "arm") && v >= 0 && v < 4) {
 		snprintf(p, sizeof p, "[{\"did\":\"%s\",\"siid\":3,\"piid\":1,\"value\":%d}]", did(), v);
-		emit(miio("set_properties", p));
+		emit(hub(APP, "set_properties", p));
 	} else if (!strcmp(c, "beep") && v >= 0 && v < 4) { /* 0: stop, 1–3: volume, 1 second */
 		int s = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0), ok = 0;
 		struct sockaddr_un u = {.sun_family = AF_UNIX};
@@ -1045,9 +1027,10 @@ static void serve(int fd, char *r) {
 	else if (!strcmp(path, "/a/ble")) api_ble();
 	else if (!strcmp(path, "/a/ctl")) api_ctl();
 	else if (!strcmp(path, "/a/hw")) api_hw();
+	else if (!strcmp(path, "/a/walk")) api_walk();
 	else if (!strcmp(path, "/a/sniff")) api_sniff();
 	else if (!strcmp(path, "/a/methods")) api_methods();
-	else if (!strcmp(path, "/a/ask") && v >= 0 && v < (int)(sizeof Q / sizeof *Q) - 1) emit(miio(Q[v], "[]"));
+	else if (!strcmp(path, "/a/ask") && v >= 0 && v < NQ) emit(hub(Q[v].to, Q[v].m, "[]"));
 	else if (!strcmp(path, "/a/probe") && v >= 1 && v <= 20) api_probe(v);
 	else if (!strcmp(path, "/a/lan")) api_lan();
 	else if (!strcmp(path, "/a/aps")) api_aps();
@@ -1063,11 +1046,10 @@ static struct { int fd, n; long t; char b[2048]; } cl[NC];
 
 int main(int ac, char **av) {
 	int port = 8090, o;
-	while ((o = getopt(ac, av, "p:r:i:m:q:")) != -1) {
+	while ((o = getopt(ac, av, "p:r:i:q:")) != -1) {
 		if (o == 'p') port = atoi(optarg);
 		else if (o == 'r') ROOT = optarg;
 		else if (o == 'i') IFACE = optarg;
-		else if (o == 'm') MIPORT = atoi(optarg);
 		else if (o == 'q') MQPORT = atoi(optarg);
 		else return 2;
 	}

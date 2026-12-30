@@ -2,7 +2,7 @@
 
 Lightweight web page for the gateway, on port 8090 by default. Shared knowledge and prohibitions are in the main `CLAUDE.md`.
 
-**Status:** passes every test on the fake gateway and in a MIPS emulator, **has not run on the real device yet**.
+**Status:** an earlier build (e6000bd) ran on the real device: LED, beeper, Zigbee, Bluetooth, logs and network scan confirmed. The route through the internal hub and the hardware walk pass every test on the fake gateway and in a MIPS emulator, but **have not run on the device yet**.
 
 ## Files
 - `gwinfo.c`: the whole program, one thread, one process, `poll()`
@@ -13,13 +13,13 @@ Lightweight web page for the gateway, on port 8090 by default. Shared knowledge 
 
 ## Build and test
 ```sh
-pip install ziglang cryptography          # in a venv if needed
+pip install ziglang          # in a venv if needed
 sudo apt install gcc curl mosquitto mosquitto-clients qemu-user-static
 ./test.sh          # native, with memory checking
 MIPS=1 ./test.sh   # the release binary in an emulator
 # they can run at the same time: sh build.sh, then both with NOBUILD=1
 ```
-Both must pass before a release. All temporary files go into the project's `.tmp/` folder.
+Both must pass before a release. `gwinfo` and the tests must never change the machine they run on. **Never run the stock firmware programs with root rights on a live machine:** `basic_app` or `zigbee_gw` sets the system clock (it happened on 2026-12-30). All temporary files go into the project's `.tmp/` folder.
 
 ## Principles, do not break these
 - Never writes to flash.
@@ -29,9 +29,11 @@ Both must pass before a release. All temporary files go into the project's `.tmp
 - Plain-text logs go through `redact_line()`: everything after a suspicious word is masked, even harmless text.
 - When nobody is viewing the page, it does no work. Watching MQTT `#` stops by itself after 15 seconds.
 - Changes require `POST` and the `X-Gw: 1` header. The page can only be addressed by IP.
-- Only the queries in `Q[]` and the actions in `act()` may go out over miIO, never a freely typed command.
-- All external text goes through `J()`, and miIO and MQTT content also through `redact()` (including lists, objects and JSON embedded in strings).
+- Only the queries in `Q[]`, the property reads and the actions in `act()` may go out to the internal hub (`hub()`), never a freely typed command.
+- All external text goes through `J()`, and hub and MQTT content also through `redact()` (including lists, objects and JSON embedded in strings).
 - `run()` runs fixed commands only; user input must not get into it.
+- The token is never read: the stock programs are asked through `/tmp/miio_agent.socket`, not over miIO.
+- The hardware walk only reads what the kernel maintains (sysfs, procfs). No I2C scan, no writing to a bus.
 - Siren: at most 1 second per click. Changing the alarm mode and restarting ask for confirmation.
 
 ## API
@@ -44,6 +46,7 @@ Both must pass before a release. All temporary files go into the project's `.tmp
 | `GET /a/methods`, `/a/ask?v=I` | list of queries, try one |
 | `GET /a/probe?v=SIID` | 30 properties of a service |
 | `GET /a/hw`, `/a/sniff`, `/a/lan`, `/a/aps` | hardware inventory, live MQTT, network, Wi-Fi networks |
+| `GET /a/walk` | what the kernel found: buses, devices and their drivers, GPIO controllers, serial ports, memory map, which program holds which device |
 | `GET /a/link` | link quality and parent of each Zigbee device, collected from `zigbee/send` heartbeats |
 | `GET /a/log?v=0,1` | connection-related lines of the kernel log or `/var/log/miio_client.log` |
 | `/a/ask`, `/a/sniff`, `/a/log` + `t=1` | the original text next to the masked one (`t` field) |
@@ -51,7 +54,7 @@ Both must pass before a release. All temporary files go into the project's `.tmp
 | `POST /do/led?v=0..7` | bits: 1 red, 2 green, 4 blue |
 | `POST /do/beep?v=0..3`, `/do/arm?v=0..3`, `/do/night?v=0,1`, `/do/reboot?v=1` | beeper, alarm mode, night light, restart |
 
-Options: `-p` web port, `-r` root folder for testing, `-i` interface, `-m` miIO port, `-q` MQTT port.
+Options: `-p` web port, `-r` root folder for testing, `-i` interface, `-q` MQTT port.
 
 ## Next step
 The user installs it, runs the Discovery tab and reports the result. Update the "Open questions" section of `docs/FINDINGS.md` based on that.

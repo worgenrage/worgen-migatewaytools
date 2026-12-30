@@ -1,6 +1,6 @@
 # Installing on the gateway
 
-The commands use `gwinfo`. They were checked against the gateway's own BusyBox in an emulator, but the whole procedure has not been confirmed on a real gateway yet.
+The commands use `gwinfo`. They were checked against the gateway's own BusyBox in an emulator, and `gwinfo` has run on a real gateway. Automatic start has not been confirmed there yet.
 
 ## Where things go
 Only `/data` survives a reboot. The root file system is read-only, and `/tmp` is in memory.
