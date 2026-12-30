@@ -83,6 +83,7 @@ for h in "127.0.0.1:$P 200" "localhost 200" "localhost:$P 200" "localhost.exampl
   [ "$(curl -s -o /dev/null -w '%{http_code}' -H "Host: ${h% *}" "$U/a/methods")" = "${h#* }" ] && echo "ok   host: ${h% *}" || { echo "FAIL host: ${h% *}"; bad=1; }
 done
 curl -s -X POST -H 'X-Gw: 1' "$U/do/led?v=5" >/dev/null; [ "$(cat $R/sys/class/gpio/gpio{57,56,54}/value | tr -d '\n')" = 101 ] || [ "$(head -qc1 $R/sys/class/gpio/gpio{57,56,54}/value)" = 101 ] && echo "ok   LED" || { echo "FAIL LED"; bad=1; }
+ck "LED state" "$(curl -s "$U/a/sys" | grep -o '"led":[-0-9]*')" '"led":5'
 curl -s -X POST -H 'X-Gw: 1' "$U/do/logout" >/dev/null; ck "blocked after logout" "$(st -H "Cookie: gw=$K" "$U/a/sys")" 401
 kill $C; wait $C 2>/dev/null; rm $R/data/gwinfo.pass; $BIN -p $P -r $R -i lo -q $MQ 2>>$T/gwinfo.log & C=$!; sleep 1.5
 ck "no login without a password file" "$(li '')$(st "$U/a/sys")" '"ok":0401'

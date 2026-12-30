@@ -37,10 +37,13 @@ Both must pass before a release. `gwinfo` and the tests must never change the ma
 - The hardware walk only reads what the kernel maintains (sysfs, procfs). No I2C scan, no writing to a bus.
 - Siren: at most 1 second per click. Changing the alarm mode and restarting ask for confirmation.
 
+## Look of the page
+The drawing of the gateway in the header glows in the real LED colour; that is the only showpiece, keep the rest quiet. No outside fonts, images or scripts. Check changes in light and dark mode and at 375 px width.
+
 ## API
 | Path | Content |
 |---|---|
-| `GET /a/sys`, `/a/wifi`, `/a/procs` | system, Wi-Fi, processes |
+| `GET /a/sys`, `/a/wifi`, `/a/procs` | system (with the LED state read back from the pins, -1 if unknown), Wi-Fi, processes |
 | `GET /a/zb`, `/a/ble` | Zigbee devices; Bluetooth and Mesh devices |
 | `GET /a/live?v=N` | Zigbee events after number N |
 | `GET /a/ctl` | alarm and night light state |

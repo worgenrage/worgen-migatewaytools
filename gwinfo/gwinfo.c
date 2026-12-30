@@ -591,6 +591,10 @@ static void api_sys(void) {
 	rd("/etc/rootfs_fw_info", b, sizeof b); kv(b, "version", "fw"); kv(b, "mod", "mod");
 	rd("/data/miio/device.country", b, sizeof b); b[strcspn(b, "\r\n")] = 0; P(",\"region\":"); J(b);
 	rd("/proc/version", b, sizeof b); b[strcspn(b, "(")] = 0; P(",\"kernel\":"); J(b);
+	static const int pin[] = {57, 56, 54}; /* red, green, blue */
+	int led = 0;
+	for (int i = 0; i < 3; i++) { snprintf(f, sizeof f, "/sys/class/gpio/gpio%d/value", pin[i]); rd(f, b, 8); if (*b == '1') led |= 1 << i; else if (!*b) led = -8; }
+	P(",\"led\":%d", led < 0 ? -1 : led);
 	rd("/proc/tty/driver/serial", b, sizeof b); P(",\"uart\":"); J(b); /* byte and error counters */
 	rd("/proc/self/statm", b, sizeof b); char *r = strchr(b, ' '); P(",\"self\":%ld}", r ? atol(r) * (sysconf(_SC_PAGESIZE) / 1024) : 0);
 }
