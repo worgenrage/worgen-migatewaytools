@@ -62,8 +62,8 @@ import sys,json;k,m,t=[json.loads(x) for x in sys.stdin];r=m['r']
 assert k['hit']==1 and k['all']==2 and 'Deauthenticated by AP - AA:BB:CC:DD:EE:FF' in k['r'],k
 assert m['hit']==6 and 'reason 15' in r and 'ping ok VISIBLE' in r and 'SECRET' not in r and '00 11' not in r and '0011' not in r,r
 assert 't' not in m and 'SECRET' in t['t'] and 'SECRET' not in t['r']" 2>$T/e && echo "ok   connection log" || { echo "FAIL connection log: $(tail -1 $T/e)"; bad=1; }
-for v in 0 1 2; do curl -s "$U/a/ask?v=$v"; echo; done | python3 -c "
-import sys,json;a=[json.loads(x) for x in sys.stdin if x.strip()];assert len(a)==2 and all(x['ok'] for x in a),a" 2>$T/e && echo "ok   every query reaches its program" || { echo "FAIL queries: $(tail -1 $T/e)"; bad=1; }
+for v in $(seq 0 7); do curl -s "$U/a/ask?v=$v"; echo; done | python3 -c "
+import sys,json;a=[json.loads(x) for x in sys.stdin if x.strip()];assert len(a)==7 and all(x['ok'] for x in a),a" 2>$T/e && echo "ok   every query reaches its program" || { echo "FAIL queries: $(tail -1 $T/e)"; bad=1; }
 # plays the Zigbee chip: one request, one read_rsp
 timeout 8 mosquitto_sub -p $MQ -t zigbee/recv -C 4 >$T/recv & D=$!; sleep .5
 curl -s "$U/a/radio?v=1" >/dev/null; wait $D
@@ -79,6 +79,11 @@ curl -s "$U/a/walk" | python3 -c "
 import sys,json;w=json.load(sys.stdin)
 assert ['platform','serial8250','serial8250','platform:serial8250'] in w['bus'] and w['cls']==[['tty','ttyS1','serial8250','']],w
 assert w['use']==[['basic_app','ttyS1']] and w['chips']==[['gpiochip0','rtl-gpio','0','32']] and '16550A' in w['uart'],w" 2>$T/e && echo "ok   hardware walk" || { echo "FAIL hardware walk: $(tail -1 $T/e)"; bad=1; }
+# a Tuya device announces itself while the scan is running
+(for i in 1 2 3 4 5; do sleep .4; printf '\0\0\125\252aaaaaaaaaaaaaaaa' >/dev/udp/127.0.0.1/6667; done) &
+curl -s -m 20 "$U/a/lan" | grep -q '\["127.0.0.1","tuya","Tuya"\]' && echo "ok   Tuya device" || { echo "FAIL Tuya device"; bad=1; }
+curl -s "$U/a/sys" | python3 -c "
+import sys,json;s=json.load(sys.stdin);assert s['model']=='lumi.gateway.mgl03' and s['buzzer']==1 and 'key' not in str(s)" 2>$T/e && echo "ok   model and buzzer" || { echo "FAIL model: $(tail -1 $T/e)"; bad=1; }
 for h in "127.0.0.1:$P 200" "localhost 200" "localhost:$P 200" "localhost.example.com 403" "localhostx:$P 403" "example.com 403"; do
   [ "$(curl -s -o /dev/null -w '%{http_code}' -H "Host: ${h% *}" "$U/a/methods")" = "${h#* }" ] && echo "ok   host: ${h% *}" || { echo "FAIL host: ${h% *}"; bad=1; }
 done

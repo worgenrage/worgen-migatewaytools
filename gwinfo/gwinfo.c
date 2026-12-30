@@ -23,6 +23,7 @@
 #include <unistd.h>
 #include "names.h"
 #include "page.h"
+#include "vendors.h"
 
 typedef uint8_t u8;
 typedef uint32_t u32;
@@ -123,7 +124,7 @@ static long ms_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t)
 
 static int hub(int to, const char *method, const char *params) { /* the JSON reply is in ans; 0: result, 1: error reply, -1: none */
 	static u32 seq;
-	char m[1100];
+	char m[1200];
 	struct sockaddr_un u = {.sun_family = AF_UNIX};
 	snprintf(u.sun_path, sizeof u.sun_path, "%s/tmp/miio_agent.socket", ROOT);
 	int s = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
@@ -591,6 +592,8 @@ static void api_sys(void) {
 	rd("/etc/rootfs_fw_info", b, sizeof b); kv(b, "version", "fw"); kv(b, "mod", "mod");
 	rd("/data/miio/device.country", b, sizeof b); b[strcspn(b, "\r\n")] = 0; P(",\"region\":"); J(b);
 	rd("/proc/version", b, sizeof b); b[strcspn(b, "(")] = 0; P(",\"kernel\":"); J(b);
+	rd("/data/miio/device.conf", b, sizeof b); kv(b, "model", "model"); /* only this line goes out, the key does not */
+	snprintf(f, sizeof f, "%s/dev/buzzer", ROOT); P(",\"buzzer\":%d", access(f, F_OK) == 0);
 	static const int pin[] = {57, 56, 54}; /* red, green, blue */
 	int led = 0;
 	for (int i = 0; i < 3; i++) { snprintf(f, sizeof f, "/sys/class/gpio/gpio%d/value", pin[i]); rd(f, b, 8); if (*b == '1') led |= 1 << i; else if (!*b) led = -8; }
@@ -662,10 +665,10 @@ static void emit(int r) { /* print the reply of a stock program */
 	P("}");
 }
 static void api_ctl(void) {
-	char p[700];
+	char p[1000];
 	int n = snprintf(p, sizeof p, "[{\"did\":\"%s\",\"siid\":6,\"piid\":6}", did());
-	static const int pi[] = {1, 9, 10, 11, 22};
-	for (int i = 0; i < 5; i++) n += snprintf(p + n, sizeof p - n, ",{\"did\":\"%s\",\"siid\":3,\"piid\":%d}", did(), pi[i]);
+	static const int pi[] = {1, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22}; /* mode, 4 x (delay, duration, volume), alarm sounding */
+	for (int i = 0; i < 14; i++) n += snprintf(p + n, sizeof p - n, ",{\"did\":\"%s\",\"siid\":3,\"piid\":%d}", did(), pi[i]);
 	snprintf(p + n, sizeof p - n, "]");
 	emit(hub(APP, "get_properties", p));
 }
@@ -684,10 +687,13 @@ static void api_probe(int si) { /* which properties exist? read-only */
 	P("]");
 }
 /* query messages only; the page cannot send anything else. Each goes to the program that registered it. */
-static const struct { int to; const char *m; } Q[] = {
-	{RULES, "miIO.get_time_info"}, {RULES, "miIO.get_mijia_local_auto_ver"}};
+static const struct { int to; const char *m, *p; } Q[] = {
+	{RULES, "miIO.get_time_info", "[]"}, {RULES, "miIO.get_mijia_local_auto_ver", "[]"},
+	/* the gateway keeps its own list of Wi-Fi devices it can control; the right parameters are unknown, so the read is tried in several forms */
+	{RULES, "miIO.get_all_lan_devices", "{}"}, {RULES, "miIO.get_all_lan_devices", "{\"device_list\":[]}"}, {RULES, "miIO.get_all_lan_devices", "\"\""},
+	{RULES, "miIO.get_all_rules", "{}"}, {RULES, "miIO.get_all_rules", "\"\""}};
 enum { NQ = sizeof Q / sizeof *Q };
-static void api_methods(void) { P("["); for (int i = 0; i < NQ; i++) { P("%s", i ? "," : ""); J(Q[i].m); } P("]"); }
+static void api_methods(void) { P("["); for (int i = 0; i < NQ; i++) { P("%s", i ? "," : ""); { char t[80]; snprintf(t, sizeof t, "%s%s%s", Q[i].m, i < 2 ? "" : " ", i < 2 ? "" : Q[i].p); J(t); } } P("]"); }
 
 static void api_radio(int ask) { /* v=1 sends the read requests; the answers arrive later over MQTT */
 	if (ask == 1) mq_read_req();
@@ -886,7 +892,23 @@ static int dn(const u8 *m, int n, int o, char *r, int rn) { /* DNS name; returns
 	}
 	return -1;
 }
+static const char *vendor(const char *mac) { /* maker by the first three bytes */
+	char o[7];
+	if (strlen(mac) != 17) return "";
+	snprintf(o, sizeof o, "%.2s%.2s%.2s", mac, mac + 3, mac + 6);
+	for (int i = 0; i < 6; i++) o[i] = tolower((u8)o[i]);
+	for (size_t i = 0; i < sizeof VEND / sizeof *VEND; i++) for (const char *p = VEND[i].oui; *p; p += 6) if (!memcmp(p, o, 6)) return VEND[i].name;
+	return "";
+}
 static void api_lan(void) {
+	int ty[2]; /* Tuya devices announce themselves every few seconds on these ports */
+	for (int i = 0; i < 2; i++) {
+		int yes = 1;
+		struct sockaddr_in t = {.sin_family = AF_INET, .sin_port = htons(6666 + i)};
+		ty[i] = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+		setsockopt(ty[i], SOL_SOCKET, SO_REUSEADDR, &yes, sizeof yes);
+		if (bind(ty[i], (void *)&t, sizeof t)) { close(ty[i]); ty[i] = -1; }
+	}
 	int s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0), one = 1;
 	struct ifreq q = {0};
 	snprintf(q.ifr_name, sizeof q.ifr_name, "%s", IFACE);
@@ -915,10 +937,17 @@ static void api_lan(void) {
 		clock_gettime(CLOCK_MONOTONIC, &t0);
 		for (;;) {
 			clock_gettime(CLOCK_MONOTONIC, &t);
-			int left = 1300 - (t.tv_sec - t0.tv_sec) * 1000 - (t.tv_nsec - t0.tv_nsec) / 1000000;
-			struct pollfd f = {s, POLLIN, 0};
-			if (left <= 0 || poll(&f, 1, left) <= 0) break;
+			int left = (i ? 5000 : 1300) - (t.tv_sec - t0.tv_sec) * 1000 - (t.tv_nsec - t0.tv_nsec) / 1000000;
+			struct pollfd f[3] = {{s, POLLIN, 0}, {ty[0], POLLIN, 0}, {ty[1], POLLIN, 0}};
+			if (left <= 0 || poll(f, 3, left) <= 0) break;
 			char m[1500];
+			for (int k = 0; k < 2; k++) if (f[1 + k].revents) {
+				struct sockaddr_in w;
+				socklen_t wl = sizeof w;
+				int c = recvfrom(ty[k], m, sizeof m, MSG_DONTWAIT, (void *)&w, &wl);
+				if (c >= 16 && on < sizeof out - 4096 && (!memcmp(m, "\0\0\x55\xAA", 4) || !memcmp(m, "\0\0\x66\x99", 4))) row(w.sin_addr, "tuya", "Tuya", 4);
+			}
+			if (!f[0].revents) continue;
 			struct sockaddr_in r;
 			socklen_t rl = sizeof r;
 			int n = recvfrom(s, m, sizeof m - 1, MSG_DONTWAIT, (void *)&r, &rl);
@@ -958,12 +987,13 @@ static void api_lan(void) {
 		}
 	}
 	close(s);
+	for (int i = 0; i < 2; i++) if (ty[i] >= 0) close(ty[i]);
 	P("],\"arp\":[");
 	char *b = malloc(16384);
 	int n = 0;
 	if (b && rd("/proc/net/arp", b, 16384) > 0) for (char *l = strchr(b, '\n'); l && l[1]; l = strchr(l + 1, '\n')) {
 		char i[32], m[32], fl[16];
-		if (sscanf(l + 1, "%31s %*s %15s %31s", i, fl, m) == 3 && strtol(fl, 0, 16) & 2) { P("%s[", n++ ? "," : ""); J(i); P(","); J(m); P("]"); }
+		if (sscanf(l + 1, "%31s %*s %15s %31s", i, fl, m) == 3 && strtol(fl, 0, 16) & 2) { P("%s[", n++ ? "," : ""); J(i); P(","); J(m); P(","); J(vendor(m)); P("]"); }
 	}
 	free(b);
 	P("]}");
@@ -1135,7 +1165,7 @@ static void serve(int fd, char *r) {
 	else if (!strcmp(path, "/a/walk")) api_walk();
 	else if (!strcmp(path, "/a/sniff")) api_sniff();
 	else if (!strcmp(path, "/a/methods")) api_methods();
-	else if (!strcmp(path, "/a/ask") && v >= 0 && v < NQ) emit(hub(Q[v].to, Q[v].m, "[]"));
+	else if (!strcmp(path, "/a/ask") && v >= 0 && v < NQ) emit(hub(Q[v].to, Q[v].m, Q[v].p));
 	else if (!strcmp(path, "/a/probe") && v >= 1 && v <= 20) api_probe(v);
 	else if (!strcmp(path, "/a/lan")) api_lan();
 	else if (!strcmp(path, "/a/aps")) api_aps();

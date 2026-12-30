@@ -79,6 +79,12 @@ Addresses in `miio_agent` 🌐 (openmiio_agent): 1 `basic_gw`, 2 Bluetooth, 4 Zi
 - **Zigbee chip data over MQTT** ✅ (channel 20, version `6.6.2-126.32_1.14`, transmit power 7; 8.0.2166 gave no reply): `zigbee_gw` itself asks with `{"cmd":"read","did":"lumi.0","id":N,"params":[{"res_name":"8.0.2024"}]}`: 8.0.2024 channel, 8.0.2080 version, 8.0.2012 transmit power, 8.0.2166 coordinator info. The request goes to `zigbee/recv`, the reply is `"cmd":"read_rsp"` with `results[]` on `zigbee/send`. `gwinfo` uses this.
 - **Local miIO** ✅ does not answer `gwinfo` on 127.0.0.1 (0 of 24 queries, 0 properties): UDP 54321, token in `/data/miio/device.token` (16 raw bytes), did in `/data/miio/device.conf`.
 
+### Alarm mode and siren 📦
+Property 3.1 only sets the mode (`set_arming_state` in `basic_app`); it does not start the siren. The siren gets `start_alarm` from `basic_app`, normally when a Mi Home rule triggers the alarm. 3.22 tells whether the alarm is sounding ❓.
+
+### Wi-Fi devices known by the gateway 📦 ❓
+`mijia_automation` keeps a "local wifi list" and can control Wi-Fi devices itself over encrypted miIO (`WLAN device control`, `msgMD5CheckAesEncThenSend`). It gets the tokens from the cloud (`_sync.neighborDevInfo`, `update_neighbor_token`). On the device its counter shows 6 local devices, while only 4 Zigbee and Bluetooth devices are paired. `miIO.get_all_lan_devices` should list them; an empty list as parameter is refused, `gwinfo` tries other forms (read-only).
+
 ### Properties (siid.piid) 🌐 ❓
 | Number | Meaning |
 |---|---|
@@ -166,7 +172,8 @@ Drops every 90 minutes almost exactly (about 5403–5408 s after each reconnecti
 - [x] The Zigbee chip data can be read over MQTT, except 8.0.2166.
 - [x] Switching the night light works.
 - [ ] Does switching the alarm mode work?
-- [x] There is a Xiaomi MiSmart LED ceiling light (450) on the network, and at least two other Xiaomi devices.
+- [x] Three Xiaomi lamps are on the network (the user confirmed it), one is a MiSmart LED ceiling light (450). They answer the miIO greeting, but tell their type only with their token. There are also two Tuya (Smart Life) devices, known by their maker only.
+- [ ] Can the lamps be controlled through the gateway? See "Wi-Fi devices known by the gateway".
 
 ## 1.5.7_0001 (mod 20251016) compared to 1.5.6_0001 📦
 Analysis only, based on the unpacked files and the strings in them (2026-12-30). The device runs 1.5.6.

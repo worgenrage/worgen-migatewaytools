@@ -20,7 +20,7 @@ w("/etc/rootfs_fw_info", "version=1.5.6_0001\nmod=20231031\n")
 w("/proc/uptime", "7527163.2 1\n"); w("/proc/loadavg", "0.31 0.2 0.1 1/80 9\n"); w("/proc/version", "Linux version 3.10.90 (test)\n")
 w("/proc/meminfo", "MemTotal: 58384 kB\nMemFree: 8720 kB\nBuffers: 2416 kB\nCached: 14000 kB\n")
 w("/proc/net/arp", "IP address HW type Flags HW address Mask Device\n192.168.1.50 0x1 0x2 aa:bb:cc:00:11:22 * wlan0\n")
-w("/proc/10/comm", "basic_app\n"); w("/proc/10/statm", "100 90 5\n")
+w("/proc/11/comm", "basic_gw\n"); w("/proc/11/statm", "100 90 5\n"); w("/proc/10/comm", "basic_app\n"); w("/proc/10/statm", "100 90 5\n")
 w("/dev/buzzer", ""); w("/bin/ash", ""); w("/sys/class/net/wlan0/x", "")
 for g in (54, 56, 57):
     w(f"/sys/class/gpio/gpio{g}/direction", "out\n"); w(f"/sys/class/gpio/gpio{g}/value", "0\n")
@@ -45,7 +45,7 @@ SECRETS = {"model": "x", "token": "SECRET", "keys": ["x]\"SECRET", "SECRET,SECRE
     "n": json.dumps({"beaconkey": "SECRET", "keys": ["x]\"SECRET", "SECRET\\"], "end": "VISIBLE"}), "end": "VISIBLE",
     "x1": "00112233445566778899aabbccddeeff", "x2": "Zm9vYmFy\\/HIDDEN+1234567890==", "mac": "AA:BB:CC:DD:EE:FF", "addr": "0x00158D0001234567"}
 # which program registered what, as seen in the firmware; like the real hub, a message to the wrong address gets no reply
-OWN = {16: "miIO.get_time_info miIO.get_mijia_local_auto_ver", 32: "get_properties set_properties"}
+OWN = {16: "miIO.get_time_info miIO.get_mijia_local_auto_ver miIO.get_all_lan_devices miIO.get_all_rules", 32: "get_properties set_properties"}
 
 def client(c):
     bound = False; say = lambda o: c.send(json.dumps(o, separators=(",", ":")).encode())
