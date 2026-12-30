@@ -1,13 +1,13 @@
-# átmeneti fájlok, kibontott firmware, teszteszközök
+# temporary files, unpacked firmware, test tools
 .tmp/
-# firmware (Xiaomi-kód, nagy fájl); forrása: github.com/zvldz/mgl03_fw
+# firmware (Xiaomi code, large file); source: github.com/zvldz/mgl03_fw
 source/firmware/
-# fordítás eredménye
+# build output
 gwinfo/gwinfo
 gwinfo/page.h
 __pycache__/
-# titkok, az eszközről lementett adatok
-gateway-jelentes*.json
+# secrets, data saved from the device
+gateway-report*.json
 device.conf
 device.token
 gwinfo.pass

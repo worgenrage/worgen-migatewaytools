@@ -1,56 +1,56 @@
 # gwinfo
 
-Takarékos weboldal a gatewayre, alapból a 8090-es porton. A közös tudnivalók és tiltások a fő `CLAUDE.md`-ben vannak.
+Lightweight web page for the gateway, on port 8090 by default. Shared knowledge and prohibitions are in the main `CLAUDE.md`.
 
-**Állapot:** utánzott gatewayen és MIPS-emulátorban hibátlan, **a valódi eszközön még nem futott**.
+**Status:** passes every test on the fake gateway and in a MIPS emulator, **has not run on the real device yet**.
 
-## Fájlok
-- `gwinfo.c`: a teljes program, egy szál, egy folyamat, `poll()`
-- `index.html`: a felület, fordításkor gzipelve kerül a binárisba (`page.h`, generált)
-- `names.h`: típusnevek (Zigbee-modell vagy Bluetooth-pid → név)
-- `build.sh`: MIPS-fordítás, `test.sh`: teszt az utánzott gatewayjel
+## Files
+- `gwinfo.c`: the whole program, one thread, one process, `poll()`
+- `index.html`: the UI, gzipped into the binary at build time (`page.h`, generated)
+- `names.h`: type names (Zigbee model or Bluetooth pid → name)
+- `build.sh`: MIPS build, `test.sh`: test with the fake gateway
 
-## Fordítás és teszt
+## Build and test
 ```sh
-pip install ziglang cryptography          # szükség esetén venv-ben
+pip install ziglang cryptography          # in a venv if needed
 sudo apt install gcc curl mosquitto mosquitto-clients qemu-user-static
-./test.sh          # natív, memóriaellenőrzéssel
-MIPS=1 ./test.sh   # a kiadandó bináris emulátorban
-# egyszerre is futhatnak: sh build.sh, majd mindkettő NOBUILD=1-gyel
+./test.sh          # native, with memory checking
+MIPS=1 ./test.sh   # the release binary in an emulator
+# they can run at the same time: sh build.sh, then both with NOBUILD=1
 ```
-Kiadás előtt mindkettőnek hibátlannak kell lennie. Minden átmeneti fájl a projekt `.tmp/` mappájába kerül.
+Both must pass before a release. All temporary files go into the project's `.tmp/` folder.
 
-## Elvek, ezeket ne rontsd el
-- A flashre nem ír.
-- **Jelszó:** induláskor a `/data/gwinfo.pass` első sorából jön (8–126 bájt), kódba és repóba soha nem kerül. Ha nincs ilyen fájl, senki sem léphet be. Belépés nélkül csak a kezdőlap és a `/do/login` érhető el.
-- A munkamenet kulcsa csak a memóriában él, újraindítás után újra be kell lépni. Hibás jelszó után 2 mp várakozás.
-- Kitakarás: mezőnév (`mask()`) és kinézet (`shape()`: hosszú hexa vagy base64) alapján. A `t=1` az eredetit is visszaadja, de a letöltött jelentésbe csak a kitakart változat kerülhet.
-- Ha senki nem nézi az oldalt, nem dolgozik. Az MQTT `#` figyelés 15 mp után magától leáll.
-- Módosítás csak `POST` és `X-Gw: 1` fejléc mellett. Az oldal csak IP-címen szólítható meg.
-- A miIO-n csak a `Q[]` lista lekérdezései és az `act()` műveletei mehetnek ki, szabadon beírt parancs nem.
-- Minden külső szöveg `J()`-n megy át, a miIO- és MQTT-tartalom `redact()`-on is (listák, objektumok és szövegbe ágyazott JSON is).
-- `run()` csak rögzített parancsot futtat, felhasználói bemenet nem kerülhet bele.
-- Sziréna: legfeljebb 1 mp egy kattintásra. A riasztó mód váltása és az újraindítás rákérdez.
+## Principles, do not break these
+- Never writes to flash.
+- **Password:** read at startup from the first line of `/data/gwinfo.pass` (8–126 bytes); it never goes into the code or the repo. Without that file nobody can log in. Without login only the start page and `/do/login` are available.
+- The session key lives in memory only, so a restart requires a new login. After a wrong password there is a 2-second wait.
+- Masking: by field name (`mask()`) and by appearance (`shape()`: long hex or base64). `t=1` also returns the original, but only the masked version may go into the downloaded report.
+- When nobody is viewing the page, it does no work. Watching MQTT `#` stops by itself after 15 seconds.
+- Changes require `POST` and the `X-Gw: 1` header. The page can only be addressed by IP.
+- Only the queries in `Q[]` and the actions in `act()` may go out over miIO, never a freely typed command.
+- All external text goes through `J()`, and miIO and MQTT content also through `redact()` (including lists, objects and JSON embedded in strings).
+- `run()` runs fixed commands only; user input must not get into it.
+- Siren: at most 1 second per click. Changing the alarm mode and restarting ask for confirmation.
 
 ## API
-| Út | Tartalom |
+| Path | Content |
 |---|---|
-| `GET /a/sys`, `/a/wifi`, `/a/procs` | rendszer, Wi-Fi, folyamatok |
-| `GET /a/zb`, `/a/ble` | Zigbee-, illetve Bluetooth- és Mesh-eszközök |
-| `GET /a/live?v=N` | Zigbee-események az N. után |
-| `GET /a/ctl` | riasztó és jelzőfény állapota |
-| `GET /a/methods`, `/a/ask?v=I` | lekérdezések listája, egy kipróbálása |
-| `GET /a/probe?v=SIID` | egy szolgáltatás 30 tulajdonsága |
-| `GET /a/hw`, `/a/sniff`, `/a/lan`, `/a/aps` | hardverleltár, MQTT élőben, hálózat, Wi-Fi-k |
-| `/a/ask`, `/a/sniff` + `t=1` | a kitakart mellett az eredeti szöveg is (`t` mező) |
-| `POST /do/login` (`X-Pw` fejléc), `/do/logout` | belépés, kilépés minden böngészőből |
-| `POST /do/led?v=0..7` | bitek: 1 piros, 2 zöld, 4 kék |
-| `POST /do/beep?v=0..3`, `/do/arm?v=0..3`, `/do/night?v=0,1`, `/do/reboot?v=1` | csipogó, riasztó mód, jelzőfény, újraindítás |
+| `GET /a/sys`, `/a/wifi`, `/a/procs` | system, Wi-Fi, processes |
+| `GET /a/zb`, `/a/ble` | Zigbee devices; Bluetooth and Mesh devices |
+| `GET /a/live?v=N` | Zigbee events after number N |
+| `GET /a/ctl` | alarm and night light state |
+| `GET /a/methods`, `/a/ask?v=I` | list of queries, try one |
+| `GET /a/probe?v=SIID` | 30 properties of a service |
+| `GET /a/hw`, `/a/sniff`, `/a/lan`, `/a/aps` | hardware inventory, live MQTT, network, Wi-Fi networks |
+| `/a/ask`, `/a/sniff` + `t=1` | the original text next to the masked one (`t` field) |
+| `POST /do/login` (`X-Pw` header), `/do/logout` | log in, log out of every browser |
+| `POST /do/led?v=0..7` | bits: 1 red, 2 green, 4 blue |
+| `POST /do/beep?v=0..3`, `/do/arm?v=0..3`, `/do/night?v=0,1`, `/do/reboot?v=1` | beeper, alarm mode, night light, restart |
 
-Kapcsolók: `-p` webport, `-r` gyökérmappa teszthez, `-i` interfész, `-m` miIO-port, `-q` MQTT-port.
+Options: `-p` web port, `-r` root folder for testing, `-i` interface, `-m` miIO port, `-q` MQTT port.
 
-## Következő lépés
-A felhasználó felteszi, lefuttatja a Felderítés fület, és elmondja az eredményt. Ez alapján frissítsd a `docs/FELDERITES.md` „Nyitott kérdések” részét.
+## Next step
+The user installs it, runs the Discovery tab and reports the result. Update the "Open questions" section of `docs/FINDINGS.md` based on that.
 
-## Ismert apróság
-A „Nincs MQTT-kapcsolat” üzenet a kapcsolat visszatérése után is kint marad, amíg fület nem váltasz.
+## Known minor issue
+The "No MQTT connection" message stays on screen after the connection returns, until you switch tabs.

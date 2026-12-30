@@ -1,13 +1,13 @@
 # worgen-migatewaytools
 
-Kis eszközök a modolt firmware-ű Xiaomi Multimode Gatewayhez (`lumi.gateway.mgl03`).
+Small tools for the Xiaomi Multimode Gateway (`lumi.gateway.mgl03`) running modified firmware.
 
-| Modul | Mire való |
+| Module | Purpose |
 |---|---|
-| [gwinfo](gwinfo/) | Takarékos weboldal: vezérlés, eszközök, rendszerállapot, felderítés |
+| [gwinfo](gwinfo/) | Lightweight, password-protected web page: control, devices, system status, discovery |
 
-- [docs/FELDERITES.md](docs/FELDERITES.md): minden, amit eddig az eszközről tudunk
-- [tests/](tests/): utánzott gateway, amellyel a valódi eszköz nélkül is lehet tesztelni
+- [docs/FINDINGS.md](docs/FINDINGS.md): everything we know about the device so far
+- [tests/](tests/): a fake gateway for testing without the real device
 
-Nem hivatalos projekt, nincs kapcsolata a Xiaomival vagy az Aqarával. Saját felelősségre.
-A `gwinfo/names.h` típusnevei az [AlexxIT/XiaomiGateway3](https://github.com/AlexxIT/XiaomiGateway3) projektből származnak (MIT licenc, © 2020 AlexxIT).
+Unofficial project, not affiliated with Xiaomi or Aqara. Use at your own risk.
+The device type names in `gwinfo/names.h` come from [AlexxIT/XiaomiGateway3](https://github.com/AlexxIT/XiaomiGateway3) (MIT licence, © 2020 AlexxIT).

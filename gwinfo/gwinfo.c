@@ -1,4 +1,4 @@
-/* gwinfo: takarékos weboldal a Xiaomi mgl03 gatewayre. Egy folyamat, egy szál, a flashre nem ír. */
+/* gwinfo: lightweight web page for the Xiaomi mgl03 gateway. One process, one thread, never writes to flash. */
 #define _GNU_SOURCE
 #include <arpa/inet.h>
 #include <ctype.h>
@@ -28,7 +28,7 @@ typedef uint32_t u32;
 static const char *ROOT = "", *IFACE = "wlan0";
 static int MIPORT = 54321, MQPORT = 1883;
 
-/* ---------- kimenet ---------- */
+/* ---------- output ---------- */
 static char out[49152];
 static size_t on;
 static void P(const char *f, ...) {
@@ -38,7 +38,7 @@ static void P(const char *f, ...) {
 	va_end(a);
 	if (n > 0) on += (size_t)n < sizeof out - on ? (size_t)n : sizeof out - on - 1;
 }
-static void Jn(const char *s, size_t n) { /* JSON-szöveg */
+static void Jn(const char *s, size_t n) { /* JSON string */
 	P("\"");
 	for (size_t i = 0; i < n && on < sizeof out - 256; i++) {
 		u8 c = s[i];
@@ -46,7 +46,7 @@ static void Jn(const char *s, size_t n) { /* JSON-szöveg */
 		else if (c == '\n') P("\\n");
 		else if (c < 32 || c == 127) P(" ");
 		else if (c < 128) out[on++] = c;
-		else { /* csak érvényes UTF-8 mehet ki */
+		else { /* only valid UTF-8 may go out */
 			int k = c >= 0xF0 && c < 0xF5 ? 3 : c >= 0xE0 && c < 0xF0 ? 2 : c >= 0xC2 && c < 0xE0 ? 1 : 0, ok = k && i + k < n;
 			for (int j = 1; ok && j <= k; j++) ok = ((u8)s[i + j] & 0xC0) == 0x80;
 			if (!ok) { out[on++] = '?'; continue; }
@@ -84,7 +84,7 @@ static char *name_of(const char *k) {
 	snprintf(r, sizeof r, "%.*s", (int)strcspn(p, "\n"), p);
 	return r;
 }
-/* rögzített parancs futtatása, időkorláttal; felhasználói bemenet sosem kerül bele */
+/* runs a fixed command with a timeout; user input never gets into it */
 static int run(char *const av[], char *b, int n, int ms) {
 	int p[2], t = 0;
 	*b = 0;
@@ -113,7 +113,7 @@ static int run(char *const av[], char *b, int n, int ms) {
 	return t;
 }
 
-/* ---------- MD5 és AES-128 ---------- */
+/* ---------- MD5 and AES-128 ---------- */
 static void md5(const u8 *m, size_t len, u8 d[16]) {
 	static const u8 S[] = {7,12,17,22,5,9,14,20,4,11,16,23,6,10,15,21};
 	static const u32 K[] = {
@@ -192,22 +192,22 @@ static void aes_block(u8 *s, int dec) {
 	}
 }
 
-/* ---------- miIO: a gateway saját helyi protokollja ---------- */
+/* ---------- miIO: the gateway's own local protocol ---------- */
 static char ans[8192];
 static const char *mierr;
 static const u8 HELLO[32] = {0x21,0x31,0,0x20,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255};
 
-static int miio(const char *method, const char *params) { /* a válasz JSON az ans-ban */
+static int miio(const char *method, const char *params) { /* the JSON reply is in ans */
 	static u32 seq;
 	u8 tk[64], b[1100], key[16], iv[16], x[32], h[32];
 	int n = rd("/data/miio/device.token", (char *)tk, sizeof tk);
-	if (n < 16) { mierr = "a token nem olvasható"; return -1; }
+	if (n < 16) { mierr = "cannot read the token"; return -1; }
 	int s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
 	struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = htons(MIPORT), .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
 	struct timeval tv = {1, 500000};
 	setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
 	connect(s, (void *)&a, sizeof a);
-	mierr = "nem válaszol";
+	mierr = "no response";
 	if (send(s, HELLO, 32, 0) != 32 || recv(s, h, 32, 0) < 32) { close(s); return -1; }
 	md5(tk, 16, key);
 	memcpy(x, key, 16); memcpy(x + 16, tk, 16);
@@ -215,7 +215,7 @@ static int miio(const char *method, const char *params) { /* a válasz JSON az a
 	aes_key(key);
 	u32 id = (now() % 100000) * 1000 + ++seq % 1000;
 	n = snprintf((char *)b + 32, 1000, "{\"id\":%u,\"method\":\"%s\",\"params\":%s}", id, method, params) + 1;
-	if (n > 990) { close(s); mierr = "túl hosszú kérés"; return -1; }
+	if (n > 990) { close(s); mierr = "request too long"; return -1; }
 	int pad = 16 - n % 16;
 	memset(b + 32 + n, pad, pad);
 	n += pad;
@@ -267,12 +267,12 @@ static const char *did(void) {
 		snprintf(d, sizeof d, "%.*s", (int)strspn(p + 4, "0123456789"), p + 4);
 	return d;
 }
-/* titkok kitakarása: "token", "key", "psk", "pass", "pin"… kulcsú értékek, listák és objektumok is */
-static char *mask(char *v, int bs) { /* bs: ennyi \ áll a határoló idézőjelek előtt (szövegbe ágyazott JSON) */
+/* masks secrets: values, lists and objects under keys like "token", "key", "psk", "pass", "pin"… */
+static char *mask(char *v, int bs) { /* bs: number of \ before each delimiting quote (JSON embedded in a string) */
 	int in = 0, depth = 0, n = 0;
 	for (; *v; v++) {
 		char c = *v;
-		int q = c == '"' && n % (2 * (bs + 1)) == bs; /* határoló, nem a szöveg része */
+		int q = c == '"' && n % (2 * (bs + 1)) == bs; /* a delimiter, not part of the text */
 		n = c == '\\' ? n + 1 : 0;
 		if (in) {
 			if (!q) { *v = '*'; continue; }
@@ -280,7 +280,7 @@ static char *mask(char *v, int bs) { /* bs: ennyi \ áll a határoló idézőjel
 			in = 0;
 			if (!depth) return v + 1;
 		} else if (q) in = 1;
-		else if (c == '"') return v; /* a külső szöveg vége */
+		else if (c == '"') return v; /* end of the outer string */
 		else if (c == '[' || c == '{') depth++;
 		else if (c == ']' || c == '}') { if (!depth) return v; if (!--depth) return v + 1; }
 		else if (c == ',') { if (!depth) return v; }
@@ -288,7 +288,7 @@ static char *mask(char *v, int bs) { /* bs: ennyi \ áll a határoló idézőjel
 	}
 	return v;
 }
-/* kulcsnak látszó hosszú szövegek kitakarása a mező nevétől függetlenül: 20+ hexa jegy, vagy (b64) 20+ jel kis- és nagybetűvel, számmal */
+/* masks long key-like text whatever the field is called: 20+ hex digits, or (b64) 20+ characters mixing lower case, upper case and digits */
 static void shape(char *s, int b64) {
 	while (*s) {
 		if (*s == '\\' && s[1] && s[strspn(s, "\\")] != '/') { s += 2; continue; }
@@ -317,14 +317,14 @@ static void redact(char *s) {
 			while (e[-1 - bs] == '\\') bs++;
 			if (hit) { p = mask(v + 1, bs); continue; }
 		}
-		p = e; /* nem párosával lépünk: a szövegbe ágyazott JSON kulcsait is meg kell találni */
+		p = e; /* do not step in pairs: keys of JSON embedded in a string must be found too */
 	}
 	shape(s, 1);
 }
 
 /* ---------- MQTT ---------- */
 #define NE 40
-static struct { long t; char k[40], v[200]; } ev[NE], sn[NE], sr[NE]; /* Zigbee-események; MQTT-üzenetek kitakarva és eredetiben */
+static struct { long t; char k[40], v[200]; } ev[NE], sn[NE], sr[NE]; /* Zigbee events; MQTT messages, masked and original */
 static u32 evn, snn;
 static int mq = -1, mqst, sniff;
 static long mqnext, mqping, sniffed;
@@ -377,7 +377,7 @@ static void on_msg(const char *t, int tn, char *p, int n) {
 			if (!v) break;
 			v += 8;
 			snprintf(txt, sizeof txt, "%.*s=%.*s", rn < 24 ? rn : 24, r, (int)strcspn(v, ",}"), v);
-			/* 13.x gomb, 3.x/4.x kimenet, 0.x mérés, 8.0.2008/2001 elem */
+			/* 13.x button, 3.x/4.x output, 0.x measurement, 8.0.2008/2001 battery */
 			if (*r != '8' || !strncmp(r, "8.0.2008", 8) || !strncmp(r, "8.0.2001", 8)) add(ev, &evn, d, dn, txt, strlen(txt));
 		}
 	}
@@ -386,7 +386,7 @@ static void on_msg(const char *t, int tn, char *p, int n) {
 static void mq_read(void) {
 	int r = recv(mq, mb + mbn, sizeof mb - 1 - mbn, 0);
 	if (r <= 0) { if (r == 0 || (errno != EAGAIN && errno != EINTR)) mq_close(); return; }
-	if (mqskip) { /* túl nagy üzenet maradékának eldobása */
+	if (mqskip) { /* drop the rest of an oversized message */
 		int d = r < mqskip ? r : mqskip;
 		mqskip -= d;
 		memmove(mb, mb + d, r -= d);
@@ -422,14 +422,14 @@ static void mq_tick(void) {
 	if (mq < 0) { if (t >= mqnext) mq_open(); return; }
 	if (t - mqping >= 50) { mqping = t; mq_send("\xC0\0", 2); if (mq < 0) return; }
 	int want = t - sniffed < 15;
-	if (mqst && want != sniff) { /* a nyers lehallgatás csak addig megy, amíg nézed */
+	if (mqst && want != sniff) { /* raw sniffing only runs while someone is watching */
 		sniff = want;
 		mq_topic(1, want ? "#" : "zigbee/send");
 		if (mq >= 0) mq_topic(0, want ? "zigbee/send" : "#");
 	}
 }
 
-/* ---------- SQLite-olvasó: csak a kért, nem titkos oszlopokat adja vissza ---------- */
+/* ---------- SQLite reader: returns only the requested, non-secret columns ---------- */
 typedef struct { int type; long num; const u8 *s; int len; } Col;
 static int dbf = -1, pgs;
 static int be(const u8 *p, int n) { int v = 0; while (n--) v = v << 8 | *p++; return v; }
@@ -489,7 +489,7 @@ static void ble_cb(Col *c, int k, void *u) {
 	char m[18], pd[12];
 	int mesh = u != 0;
 	const char *s = (const char *)c[1].s;
-	for (int i = 0; i < 6; i++) { /* a normál táblában fordított a MAC-sorrend */
+	for (int i = 0; i < 6; i++) { /* the MAC is byte-reversed in the normal table */
 		int q = mesh ? i : 5 - i;
 		m[i * 3] = s[q * 2]; m[i * 3 + 1] = s[q * 2 + 1]; m[i * 3 + 2] = i < 5 ? ':' : 0;
 	}
@@ -522,7 +522,7 @@ static void api_ble(void) {
 }
 
 /* ---------- API ---------- */
-static int raw; /* az oldal kérte a titkokat is; a kitakart változat ilyenkor is megy, a jelentés abból készül */
+static int raw; /* the page asked for secrets too; the masked version is still sent, the report is built from that */
 static void api_live(int since) {
 	u32 s = evn > NE ? evn - NE : 0;
 	if ((u32)since > s && (u32)since <= evn) s = since;
@@ -541,7 +541,7 @@ static void api_sniff(void) {
 	}
 	P("]}");
 }
-static void kv(const char *b, const char *k, const char *as) { /* kulcs=érték sorból */
+static void kv(const char *b, const char *k, const char *as) { /* from a key=value line */
 	char q[40];
 	snprintf(q, sizeof q, "\n%s=", k);
 	const char *p = !strncmp(b, q + 1, strlen(q) - 1) ? b - 1 : strstr(b, q);
@@ -591,7 +591,7 @@ static void api_procs(void) {
 		if (rd(f, b, sizeof b) < 1) continue;
 		char *r = strchr(b, ' ');
 		long kb = r ? atol(r) * (sysconf(_SC_PAGESIZE) / 1024) : 0;
-		if (!kb) continue; /* kernelszál */
+		if (!kb) continue; /* kernel thread */
 		snprintf(f, sizeof f, "/proc/%.12s/comm", e->d_name);
 		rd(f, b, sizeof b); b[strcspn(b, "\n")] = 0;
 		for (int i = 0; want[i]; i++) if (!strcmp(b, want[i])) seen[i] = 1;
@@ -610,7 +610,7 @@ static void api_zb(void) {
 	if (b && rd("/data/zigbee/device.info", b, 65536) > 0) for (char *p = b; (p = strstr(p, "\"model\":\""));) {
 		char m[64], di[64] = "";
 		snprintf(m, sizeof m, "%.*s", (int)strcspn(p + 9, "\""), p + 9);
-		char *s = p, *e = p; /* az objektum határai */
+		char *s = p, *e = p; /* object boundaries */
 		while (s > b && *s != '{') s--;
 		e += strcspn(e, "}");
 		char *q = strstr(s, "\"did\":\"");
@@ -622,11 +622,11 @@ static void api_zb(void) {
 	free(b);
 	P("]");
 }
-static void emit(int r) { /* miIO-válasz kiírása */
+static void emit(int r) { /* print a miIO reply */
 	P("{\"ok\":%d", r == 0);
 	if (raw && r >= 0) { P(",\"t\":"); J(ans); }
 	P(",\"r\":");
-	if (r < 0) J(mierr ? mierr : "nincs válasz");
+	if (r < 0) J(mierr ? mierr : "no reply");
 	else { redact(ans); J(ans); }
 	P("}");
 }
@@ -638,7 +638,7 @@ static void api_ctl(void) {
 	snprintf(p + n, sizeof p - n, "]");
 	emit(miio("get_properties", p));
 }
-static void api_probe(int si) { /* melyik tulajdonság létezik? csak olvas */
+static void api_probe(int si) { /* which properties exist? read-only */
 	P("[");
 	for (int c = 0; c < 3; c++) {
 		char p[900];
@@ -652,7 +652,7 @@ static void api_probe(int si) { /* melyik tulajdonság létezik? csak olvas */
 	}
 	P("]");
 }
-/* csak lekérdező üzenetek; ezeken kívül mást az oldal nem tud elküldeni */
+/* query messages only; the page cannot send anything else */
 static const char *Q[] = {"miIO.info", "miIO.get_ota_state", "miIO.get_ota_progress", "miIO.get_time_info", "miIO.get_all_rules", "miIO.get_mijia_local_auto_ver",
 	"miIO.query_scene_timestamp", "miIO.ble_gateway_state", "miIO.ble_gateway_version", "miIO.ble_mesh_relay_get", "miIO.ble_mesh_ttl_get", "miIO.ble_mesh_frnd_get",
 	"miIO.bind_stat", "get_arming_state", "get_timezone", "get_time", "get_fw_ver", "get_zigbee_channel", "get_zigbee_version", "get_transmit_power", "get_coordinator_info",
@@ -670,7 +670,7 @@ static void lsdir(const char *key, const char *dir) {
 	if (d) closedir(d);
 	P("],");
 }
-static void api_hw(void) { /* hardver- és rendszerleltár */
+static void api_hw(void) { /* hardware and system inventory */
 	char f[300], b[3000], a[300];
 	P("{");
 	lsdir("dev", "/dev"); lsdir("bin", "/bin"); lsdir("net", "/sys/class/net"); lsdir("cls", "/sys/class");
@@ -691,11 +691,11 @@ static void api_hw(void) { /* hardver- és rendszerleltár */
 	P("}");
 }
 
-/* ---------- hálózati felderítés ---------- */
+/* ---------- network discovery ---------- */
 static void row(struct in_addr ip, const char *src, const char *txt, int n) {
 	P("%s[", first++ ? "," : ""); J(inet_ntoa(ip)); P(","); J(src); P(","); Jn(txt, n); P("]");
 }
-static int dn(const u8 *m, int n, int o, char *r, int rn) { /* DNS-név; a név utáni pozíciót adja vissza */
+static int dn(const u8 *m, int n, int o, char *r, int rn) { /* DNS name; returns the position after it */
 	int end = -1, k = 0, hops = 0;
 	while (o < n) {
 		int l = m[o];
@@ -722,7 +722,7 @@ static void api_lan(void) {
 	P("{\"ip\":"); J(inet_ntoa(me)); P(",\"r\":[");
 	first = 0;
 	#define TO(ad, po, d, l) (a.sin_addr.s_addr = ad, a.sin_port = htons(po), sendto(s, d, l, MSG_DONTWAIT, (void *)&a, sizeof a))
-	if (ip && mask >= 0xFFFFFE00) for (u32 h = (ip & mask) + 1; h < (ip | ~mask); h++) if (h != ip) TO(htonl(h), 9, "", 0); /* csak az ARP-tábla feltöltéséhez */
+	if (ip && mask >= 0xFFFFFE00) for (u32 h = (ip & mask) + 1; h < (ip | ~mask); h++) if (h != ip) TO(htonl(h), 9, "", 0); /* only to fill the ARP table */
 	static const char Y[] = "M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1982\r\nMAN: \"ssdp:discover\"\r\nST: wifi_bulb\r\n\r\n";
 	static const char U[] = "M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 1\r\nST: upnp:rootdevice\r\n\r\n";
 	static const u8 D[] = "\0\0\0\0\0\5\0\0\0\0\0\0"
@@ -744,11 +744,11 @@ static void api_lan(void) {
 			struct sockaddr_in r;
 			socklen_t rl = sizeof r;
 			int n = recvfrom(s, m, sizeof m - 1, MSG_DONTWAIT, (void *)&r, &rl);
-			if (n < 0) continue; /* pl. ICMP-visszautasítás */
+			if (n < 0) continue; /* e.g. ICMP rejection */
 			if (on > sizeof out - 4096) break;
 			m[n] = 0;
 			int po = ntohs(r.sin_port);
-			if (po == 54321 && n >= 32 && m[0] == 0x21) { /* a választ adó eszköz tokenjét szándékosan nem írjuk ki */
+			if (po == 54321 && n >= 32 && m[0] == 0x21) { /* the responding device's token is deliberately not printed */
 				char t2[40];
 				snprintf(t2, sizeof t2, "did %u", (u32)be((u8 *)m + 8, 4));
 				row(r.sin_addr, "miio", t2, strlen(t2));
@@ -810,7 +810,7 @@ static void api_aps(void) {
 	P("]");
 }
 
-/* ---------- vezérlés ---------- */
+/* ---------- control ---------- */
 static int put(const char *p, const char *v) {
 	char f[256];
 	snprintf(f, sizeof f, "%s%s", ROOT, p);
@@ -822,14 +822,14 @@ static void act(const char *c, int v) {
 	char p[200];
 	if (!strcmp(c, "led") && v >= 0 && v < 8) {
 		int ok = put("/sys/class/gpio/gpio57/value", v & 1 ? "1" : "0") & put("/sys/class/gpio/gpio56/value", v & 2 ? "1" : "0") & put("/sys/class/gpio/gpio54/value", v & 4 ? "1" : "0");
-		P("{\"ok\":%d,\"r\":\"%s\"}", ok, ok ? "" : "a LED lábai nem írhatók");
+		P("{\"ok\":%d,\"r\":\"%s\"}", ok, ok ? "" : "cannot write the LED pins");
 	} else if (!strcmp(c, "night") && (v == 0 || v == 1)) {
 		snprintf(p, sizeof p, "[{\"did\":\"%s\",\"siid\":6,\"piid\":6,\"value\":%d}]", did(), v);
 		emit(miio("set_properties", p));
 	} else if (!strcmp(c, "arm") && v >= 0 && v < 4) {
 		snprintf(p, sizeof p, "[{\"did\":\"%s\",\"siid\":3,\"piid\":1,\"value\":%d}]", did(), v);
 		emit(miio("set_properties", p));
-	} else if (!strcmp(c, "beep") && v >= 0 && v < 4) { /* 0: stop, 1–3: hangerő, 1 másodperc */
+	} else if (!strcmp(c, "beep") && v >= 0 && v < 4) { /* 0: stop, 1–3: volume, 1 second */
 		int s = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0), ok = 0;
 		struct sockaddr_un u = {.sun_family = AF_UNIX};
 		snprintf(u.sun_path, sizeof u.sun_path, "%s/tmp/miio_agent.socket", ROOT);
@@ -841,15 +841,15 @@ static void act(const char *c, int v) {
 			usleep(100000);
 		}
 		close(s);
-		P("{\"ok\":%d,\"r\":\"%s\"}", ok, ok ? "elküldve" : "a belső csatorna nem érhető el");
+		P("{\"ok\":%d,\"r\":\"%s\"}", ok, ok ? "sent" : "the internal channel is unavailable");
 	} else if (!strcmp(c, "reboot") && v == 1) {
 		P("{\"ok\":1,\"r\":\"\"}");
-	} else P("{\"ok\":0,\"r\":\"ismeretlen művelet\"}");
+	} else P("{\"ok\":0,\"r\":\"unknown action\"}");
 }
 
-/* ---------- belépés ---------- */
+/* ---------- login ---------- */
 #define PASS "/data/gwinfo.pass"
-static char pass[128], sess[33]; /* a jelszó induláskor a fájlból jön; a munkamenet kulcsa csak a memóriában él */
+static char pass[128], sess[33]; /* the password is read from the file at startup; the session key lives in memory only */
 static int new_sess(void) {
 	u8 b[16];
 	int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC), r = fd >= 0 ? read(fd, b, 16) : -1;
@@ -858,7 +858,7 @@ static int new_sess(void) {
 	for (int i = 0; i < 16; i++) snprintf(sess + 2 * i, 3, "%02x", b[i]);
 	return 0;
 }
-static int same(const char *a, size_t n, const char *b) { /* állandó idejű összehasonlítás */
+static int same(const char *a, size_t n, const char *b) { /* constant-time comparison */
 	size_t m = strlen(b);
 	u8 d = n != m;
 	for (size_t i = 0; i < n; i++) d |= a[i] ^ b[m ? i % m : 0];
@@ -872,11 +872,11 @@ static int logged(const char *r) {
 		if ((*c == ' ' || *c == ';' || *c == ':') && !strncmp(c + 1, "gw=", 3) && same(c + 4, strcspn(c + 4, "; \r"), sess)) return 1;
 	return 0;
 }
-static int login(const char *r) { /* X-Pw: a jelszó, %XX kódolással */
+static int login(const char *r) { /* X-Pw: the password, %XX-encoded */
 	static long bad;
 	long w = now() - bad;
-	if (!*pass) { P("{\"ok\":0,\"r\":\"Nincs használható jelszó. Írj legalább 8 karaktert a " PASS " fájlba, és indítsd újra a programot.\"}"); return 0; }
-	if (w >= 0 && w < 2) { P("{\"ok\":0,\"r\":\"Várj két másodpercet, és próbáld újra.\"}"); return 0; }
+	if (!*pass) { P("{\"ok\":0,\"r\":\"No usable password. Put at least 8 characters into " PASS " and restart the program.\"}"); return 0; }
+	if (w >= 0 && w < 2) { P("{\"ok\":0,\"r\":\"Wait two seconds and try again.\"}"); return 0; }
 	char d[sizeof pass];
 	size_t n = 0;
 	const char *p = strcasestr(r, "\r\nx-pw:");
@@ -887,7 +887,7 @@ static int login(const char *r) { /* X-Pw: a jelszó, %XX kódolással */
 	}
 	if (same(d, n, pass)) { P("{\"ok\":1,\"r\":\"\"}"); return 1; }
 	bad = now();
-	P("{\"ok\":0,\"r\":\"Hibás jelszó.\"}");
+	P("{\"ok\":0,\"r\":\"Wrong password.\"}");
 	return 0;
 }
 
@@ -913,14 +913,14 @@ static void serve(int fd, char *r) {
 	(void)one;
 	char *end = strstr(r, "\r\n\r\n");
 	if (!end) return;
-	end[2] = 0; /* csak a fejléc számít: a törzsbe írt "X-Gw: 1" nem érvényes */
+	end[2] = 0; /* only headers count: "X-Gw: 1" in the body is not valid */
 	if (sscanf(r, "%7s %127s", me, u) != 2) return;
-	/* csak IP-címen szólítható meg (DNS-rebinding ellen) */
+	/* reachable by IP address only (against DNS rebinding) */
 	char *h = strcasestr(r, "\r\nhost:");
 	if (h) {
 		h += 7; h += strspn(h, " ");
 		int l = strcspn(h, "\r\n"), good = (int)strspn(h, "0123456789.:") == l || (!strncmp(h, "localhost", 9) && (l == 9 || h[9] == ':'));
-		if (!good) { reply(fd, "403 Forbidden", "text/plain; charset=utf-8", "", "Az oldalt az IP-címén nyisd meg.", strlen("Az oldalt az IP-címén nyisd meg.")); return; }
+		if (!good) { reply(fd, "403 Forbidden", "text/plain; charset=utf-8", "", "Open this page by its IP address.", strlen("Open this page by its IP address.")); return; }
 	}
 	int post = !strcmp(me, "POST");
 	if (!post && strcmp(me, "GET")) { reply(fd, "405 Method Not Allowed", "text/plain", "", "", 0); return; }
@@ -935,16 +935,16 @@ static void serve(int fd, char *r) {
 	raw = qint(u, "t") == 1;
 	char ck[120] = "";
 	if (post) {
-		if (!strcasestr(r, "\r\nx-gw: 1\r\n")) { reply(fd, "403 Forbidden", "text/plain", "", "", 0); return; } /* idegen oldalról nem hívható */
+		if (!strcasestr(r, "\r\nx-gw: 1\r\n")) { reply(fd, "403 Forbidden", "text/plain", "", "", 0); return; } /* cannot be called from another site */
 		if (!strcmp(path, "/do/login")) {
 			if (login(r)) snprintf(ck, sizeof ck, "Set-Cookie: gw=%s; Path=/; Max-Age=2592000; HttpOnly; SameSite=Strict\r\n", sess);
 			reply(fd, "200 OK", "application/json; charset=utf-8", ck, out, on);
 			return;
 		}
 	}
-	if (!logged(r)) { reply(fd, "401 Unauthorized", "text/plain", "", "", 0); return; } /* innentől minden belépéshez kötött */
+	if (!logged(r)) { reply(fd, "401 Unauthorized", "text/plain", "", "", 0); return; } /* everything below requires login */
 	if (post) {
-		if (!strcmp(path, "/do/logout")) { if (new_sess()) exit(1); P("{\"ok\":1,\"r\":\"\"}"); } /* minden böngészőt kiléptet */
+		if (!strcmp(path, "/do/logout")) { if (new_sess()) exit(1); P("{\"ok\":1,\"r\":\"\"}"); } /* logs out every browser */
 		else if (!strncmp(path, "/do/", 4)) { act(path + 4, v); boot = !strcmp(path, "/do/reboot") && v == 1; }
 	} else if (!strcmp(path, "/a/live")) api_live(v);
 	else if (!strcmp(path, "/a/sys")) api_sys();
@@ -982,7 +982,7 @@ int main(int ac, char **av) {
 	if (new_sess()) { perror("urandom"); return 1; }
 	int pn = rd(PASS, pass, sizeof pass);
 	pass[strcspn(pass, "\r\n")] = 0;
-	if (pn >= (int)sizeof pass - 1 || strlen(pass) < 8) *pass = 0; /* nincs, túl rövid vagy túl hosszú: senki sem léphet be */
+	if (pn >= (int)sizeof pass - 1 || strlen(pass) < 8) *pass = 0; /* missing, too short or too long: nobody can log in */
 	int s = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0), one = 1;
 	setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
 	struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = htons(port)};
@@ -1015,7 +1015,7 @@ int main(int ac, char **av) {
 		if (f[0].revents) {
 			int slot = -1, old = 0;
 			for (int i = 0; i < NC; i++) { if (cl[i].fd < 0) slot = i; if (cl[i].t < cl[old].t) old = i; }
-			if (slot < 0) { close(cl[old].fd); slot = old; } /* a legrégebbi tétlen kapcsolat helyére */
+			if (slot < 0) { close(cl[old].fd); slot = old; } /* replaces the oldest idle connection */
 			int c = accept4(s, 0, 0, SOCK_NONBLOCK | SOCK_CLOEXEC);
 			cl[slot].fd = c; cl[slot].n = 0; cl[slot].t = now();
 		}
