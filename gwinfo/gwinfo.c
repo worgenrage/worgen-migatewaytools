@@ -1,0 +1,933 @@
+/* gwinfo: takarékos weboldal a Xiaomi mgl03 gatewayre. Egy folyamat, egy szál, a flashre nem ír. */
+#define _GNU_SOURCE
+#include <arpa/inet.h>
+#include <ctype.h>
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <net/if.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/socket.h>
+#include <sys/statvfs.h>
+#include <sys/un.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+#include "names.h"
+#include "page.h"
+
+typedef uint8_t u8;
+typedef uint32_t u32;
+static const char *ROOT = "", *IFACE = "wlan0";
+static int MIPORT = 54321, MQPORT = 1883;
+
+/* ---------- kimenet ---------- */
+static char out[49152];
+static size_t on;
+static void P(const char *f, ...) {
+	va_list a;
+	va_start(a, f);
+	int n = vsnprintf(out + on, sizeof out - on, f, a);
+	va_end(a);
+	if (n > 0) on += (size_t)n < sizeof out - on ? (size_t)n : sizeof out - on - 1;
+}
+static void Jn(const char *s, size_t n) { /* JSON-szöveg */
+	P("\"");
+	for (size_t i = 0; i < n && on < sizeof out - 256; i++) {
+		u8 c = s[i];
+		if (c == '"' || c == '\\') P("\\%c", c);
+		else if (c == '\n') P("\\n");
+		else if (c < 32 || c == 127) P(" ");
+		else if (c < 128) out[on++] = c;
+		else { /* csak érvényes UTF-8 mehet ki */
+			int k = c >= 0xF0 && c < 0xF5 ? 3 : c >= 0xE0 && c < 0xF0 ? 2 : c >= 0xC2 && c < 0xE0 ? 1 : 0, ok = k && i + k < n;
+			for (int j = 1; ok && j <= k; j++) ok = ((u8)s[i + j] & 0xC0) == 0x80;
+			if (!ok) { out[on++] = '?'; continue; }
+			for (int j = 0; j <= k; j++) out[on++] = s[i + j];
+			i += k;
+		}
+	}
+	out[on] = 0;
+	P("\"");
+}
+static void J(const char *s) { Jn(s, strlen(s)); }
+static long now(void) { return time(0); }
+
+static int rd(const char *p, char *b, int n) {
+	char f[256];
+	snprintf(f, sizeof f, "%s%s", ROOT, p);
+	int fd = open(f, O_RDONLY | O_CLOEXEC | O_NONBLOCK), t = 0, r;
+	if (fd < 0) { *b = 0; return -1; }
+	while (t < n - 1 && (r = read(fd, b + t, n - 1 - t)) > 0) t += r;
+	close(fd);
+	b[t] = 0;
+	return t;
+}
+static long field(const char *b, const char *k) {
+	const char *p = strstr(b, k);
+	return p ? atol(p + strlen(k)) : 0;
+}
+static char *name_of(const char *k) {
+	static char r[64];
+	char q[64];
+	snprintf(q, sizeof q, "\n%s\t", k);
+	const char *p = strstr(NAMES, q);
+	if (!p) return 0;
+	p += strlen(q);
+	snprintf(r, sizeof r, "%.*s", (int)strcspn(p, "\n"), p);
+	return r;
+}
+/* rögzített parancs futtatása, időkorláttal; felhasználói bemenet sosem kerül bele */
+static int run(char *const av[], char *b, int n, int ms) {
+	int p[2], t = 0;
+	*b = 0;
+	if (pipe(p)) return -1;
+	pid_t c = fork();
+	if (c < 0) { close(p[0]); close(p[1]); return -1; }
+	if (!c) {
+		dup2(p[1], 1);
+		int z = open("/dev/null", O_RDWR);
+		dup2(z, 0); dup2(z, 2);
+		for (int i = 3; i < 64; i++) close(i);
+		execvp(av[0], av);
+		_exit(127);
+	}
+	close(p[1]);
+	struct pollfd f = {p[0], POLLIN, 0};
+	while (t < n - 1 && poll(&f, 1, ms) > 0) {
+		int r = read(p[0], b + t, n - 1 - t);
+		if (r <= 0) break;
+		t += r;
+	}
+	b[t] = 0;
+	close(p[0]);
+	kill(c, SIGKILL);
+	waitpid(c, 0, 0);
+	return t;
+}
+
+/* ---------- MD5 és AES-128 ---------- */
+static void md5(const u8 *m, size_t len, u8 d[16]) {
+	static const u8 S[] = {7,12,17,22,5,9,14,20,4,11,16,23,6,10,15,21};
+	static const u32 K[] = {
+	0xd76aa478,0xe8c7b756,0x242070db,0xc1bdceee,0xf57c0faf,0x4787c62a,0xa8304613,0xfd469501,0x698098d8,0x8b44f7af,0xffff5bb1,0x895cd7be,0x6b901122,0xfd987193,0xa679438e,0x49b40821,
+	0xf61e2562,0xc040b340,0x265e5a51,0xe9b6c7aa,0xd62f105d,0x02441453,0xd8a1e681,0xe7d3fbc8,0x21e1cde6,0xc33707d6,0xf4d50d87,0x455a14ed,0xa9e3e905,0xfcefa3f8,0x676f02d9,0x8d2a4c8a,
+	0xfffa3942,0x8771f681,0x6d9d6122,0xfde5380c,0xa4beea44,0x4bdecfa9,0xf6bb4b60,0xbebfbc70,0x289b7ec6,0xeaa127fa,0xd4ef3085,0x04881d05,0xd9d4d039,0xe6db99e5,0x1fa27cf8,0xc4ac5665,
+	0xf4292244,0x432aff97,0xab9423a7,0xfc93a039,0x655b59c3,0x8f0ccc92,0xffeff47d,0x85845dd1,0x6fa87e4f,0xfe2ce6e0,0xa3014314,0x4e0811a1,0xf7537e82,0xbd3af235,0x2ad7d2bb,0xeb86d391};
+	u32 h[4] = {0x67452301,0xefcdab89,0x98badcfe,0x10325476};
+	size_t tot = (len + 8) / 64 * 64 + 64;
+	for (size_t o = 0; o < tot; o += 64) {
+		u32 w[16] = {0}, a = h[0], b = h[1], c = h[2], e = h[3];
+		for (int i = 0; i < 64; i++) {
+			size_t q = o + i;
+			u8 v = q < len ? m[q] : q == len ? 0x80 : q >= tot - 8 && q < tot - 4 ? (u8)((u32)len << 3 >> (8 * (q - tot + 8))) : 0;
+			w[i / 4] |= (u32)v << (8 * (i % 4));
+		}
+		for (int i = 0; i < 64; i++) {
+			u32 f; int g;
+			if (i < 16) f = (b & c) | (~b & e), g = i;
+			else if (i < 32) f = (e & b) | (~e & c), g = (5 * i + 1) % 16;
+			else if (i < 48) f = b ^ c ^ e, g = (3 * i + 5) % 16;
+			else f = c ^ (b | ~e), g = 7 * i % 16;
+			f += a + K[i] + w[g];
+			int s = S[i / 16 * 4 + i % 4];
+			a = e; e = c; c = b; b += f << s | f >> (32 - s);
+		}
+		h[0] += a; h[1] += b; h[2] += c; h[3] += e;
+	}
+	for (int i = 0; i < 16; i++) d[i] = h[i / 4] >> (8 * (i % 4));
+}
+static u8 sb[256], ib[256], rk[176];
+static u8 xt(u8 x) { return x << 1 ^ (x >> 7) * 0x1b; }
+static u8 mul(u8 a, u8 b) { u8 r = 0; for (; b; b >>= 1, a = xt(a)) if (b & 1) r ^= a; return r; }
+static void aes_key(const u8 *k) {
+	if (!sb[0]) {
+		u8 p = 1, q = 1;
+		do {
+			p = p ^ xt(p);
+			q ^= q << 1; q ^= q << 2; q ^= q << 4; if (q & 128) q ^= 9;
+			sb[p] = q ^ (u8)(q << 1 | q >> 7) ^ (u8)(q << 2 | q >> 6) ^ (u8)(q << 3 | q >> 5) ^ (u8)(q << 4 | q >> 4) ^ 0x63;
+		} while (p != 1);
+		sb[0] = 0x63;
+		for (int i = 0; i < 256; i++) ib[sb[i]] = i;
+	}
+	memcpy(rk, k, 16);
+	u8 rc = 1;
+	for (int i = 16; i < 176; i += 4) {
+		u8 t[4];
+		memcpy(t, rk + i - 4, 4);
+		if (i % 16 == 0) { u8 z = t[0]; t[0] = sb[t[1]] ^ rc; t[1] = sb[t[2]]; t[2] = sb[t[3]]; t[3] = sb[z]; rc = xt(rc); }
+		for (int j = 0; j < 4; j++) rk[i + j] = rk[i + j - 16] ^ t[j];
+	}
+}
+static void aes_block(u8 *s, int dec) {
+	u8 t[16];
+	#define ARK(r) for (int i = 0; i < 16; i++) s[i] ^= rk[(r) * 16 + i]
+	if (!dec) {
+		ARK(0);
+		for (int r = 1; r <= 10; r++) {
+			for (int i = 0; i < 16; i++) t[i] = sb[s[(i + 4 * (i % 4)) % 16]];
+			for (int c = 0; c < 16; c += 4) for (int j = 0; j < 4; j++)
+				s[c + j] = r == 10 ? t[c + j] : xt(t[c + j]) ^ xt(t[c + (j + 1) % 4]) ^ t[c + (j + 1) % 4] ^ t[c + (j + 2) % 4] ^ t[c + (j + 3) % 4];
+			ARK(r);
+		}
+	} else {
+		ARK(10);
+		for (int r = 9; r >= 0; r--) {
+			for (int i = 0; i < 16; i++) t[(i + 4 * (i % 4)) % 16] = ib[s[i]];
+			memcpy(s, t, 16);
+			ARK(r);
+			if (r) for (int c = 0; c < 16; c += 4) {
+				memcpy(t, s + c, 4);
+				for (int j = 0; j < 4; j++) s[c + j] = mul(t[j], 14) ^ mul(t[(j + 1) % 4], 11) ^ mul(t[(j + 2) % 4], 13) ^ mul(t[(j + 3) % 4], 9);
+			}
+		}
+	}
+}
+
+/* ---------- miIO: a gateway saját helyi protokollja ---------- */
+static char ans[8192];
+static const char *mierr;
+static const u8 HELLO[32] = {0x21,0x31,0,0x20,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255};
+
+static int miio(const char *method, const char *params) { /* a válasz JSON az ans-ban */
+	static u32 seq;
+	u8 tk[64], b[1100], key[16], iv[16], x[32], h[32];
+	int n = rd("/data/miio/device.token", (char *)tk, sizeof tk);
+	if (n < 16) { mierr = "a token nem olvasható"; return -1; }
+	int s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+	struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = htons(MIPORT), .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+	struct timeval tv = {1, 500000};
+	setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+	connect(s, (void *)&a, sizeof a);
+	mierr = "nem válaszol";
+	if (send(s, HELLO, 32, 0) != 32 || recv(s, h, 32, 0) < 32) { close(s); return -1; }
+	md5(tk, 16, key);
+	memcpy(x, key, 16); memcpy(x + 16, tk, 16);
+	md5(x, 32, iv);
+	aes_key(key);
+	u32 id = (now() % 100000) * 1000 + ++seq % 1000;
+	n = snprintf((char *)b + 32, 1000, "{\"id\":%u,\"method\":\"%s\",\"params\":%s}", id, method, params) + 1;
+	if (n > 990) { close(s); mierr = "túl hosszú kérés"; return -1; }
+	int pad = 16 - n % 16;
+	memset(b + 32 + n, pad, pad);
+	n += pad;
+	memcpy(x, iv, 16);
+	for (int i = 0; i < n; i += 16) {
+		for (int j = 0; j < 16; j++) b[32 + i + j] ^= x[j];
+		aes_block(b + 32 + i, 0);
+		memcpy(x, b + 32 + i, 16);
+	}
+	memcpy(b, "\x21\x31\0\0\0\0\0\0", 8);
+	b[2] = (n + 32) >> 8; b[3] = n + 32;
+	memcpy(b + 8, h + 8, 8);
+	memcpy(b + 16, tk, 16);
+	md5(b, n + 32, h);
+	memcpy(b + 16, h, 16);
+	send(s, b, n + 32, 0);
+	for (int tries = 0; tries < 4; tries++) {
+		n = recv(s, ans, sizeof ans - 1, 0);
+		if (n < 0) break;
+		if (n < 48 || n % 16) continue;
+		memcpy(x, iv, 16);
+		n -= 32;
+		memmove(ans, ans + 32, n);
+		for (int i = 0; i < n; i += 16) {
+			u8 c[16];
+			memcpy(c, ans + i, 16);
+			aes_block((u8 *)ans + i, 1);
+			for (int j = 0; j < 16; j++) ans[i + j] ^= x[j];
+			memcpy(x, c, 16);
+		}
+		pad = (u8)ans[n - 1];
+		if (pad < 1 || pad > 16) continue;
+		ans[n - pad] = 0;
+		char q[32];
+		snprintf(q, sizeof q, "\"id\":%u", id);
+		char *sp = strstr(ans, "\"id\":");
+		if (!sp || (u32)strtoul(sp + 5, 0, 10) != id) continue;
+		close(s);
+		mierr = 0;
+		return strstr(ans, "\"error\":") && !strstr(ans, "\"result\":");
+	}
+	close(s);
+	return -1;
+}
+static const char *did(void) {
+	static char d[32];
+	char b[512], *p;
+	if (!*d && rd("/data/miio/device.conf", b, sizeof b) > 0 && (p = strstr(b, "did=")))
+		snprintf(d, sizeof d, "%.*s", (int)strspn(p + 4, "0123456789"), p + 4);
+	return d;
+}
+/* titkok kitakarása: "token", "key", "psk", "pass", "pin"… kulcsú értékek, listák és objektumok is */
+static char *mask(char *v, int bs) { /* bs: ennyi \ áll a határoló idézőjelek előtt (szövegbe ágyazott JSON) */
+	int in = 0, depth = 0, n = 0;
+	for (; *v; v++) {
+		char c = *v;
+		int q = c == '"' && n % (2 * (bs + 1)) == bs; /* határoló, nem a szöveg része */
+		n = c == '\\' ? n + 1 : 0;
+		if (in) {
+			if (!q) { *v = '*'; continue; }
+			memset(v - bs, '\\', bs);
+			in = 0;
+			if (!depth) return v + 1;
+		} else if (q) in = 1;
+		else if (c == '"') return v; /* a külső szöveg vége */
+		else if (c == '[' || c == '{') depth++;
+		else if (c == ']' || c == '}') { if (!depth) return v; if (!--depth) return v + 1; }
+		else if (c == ',') { if (!depth) return v; }
+		else if (c != ':' && c != '\\' && !isspace((u8)c)) *v = '*';
+	}
+	return v;
+}
+static void redact(char *s) {
+	static const char *bad[] = {"token", "key", "psk", "pass", "pwd", "secret", "pin", "setupcode", "random", 0};
+	for (char *p = s; (p = strchr(p, '"'));) {
+		char *e = strchr(p + 1, '"');
+		if (!e) return;
+		char *v = e + 1 + strspn(e + 1, " \t\r\n");
+		if (*v == ':') {
+			int hit = 0, bs = 0;
+			for (int i = 0; bad[i]; i++) for (char *q = p; q < e; q++) if (!strncasecmp(q, bad[i], strlen(bad[i]))) hit = 1;
+			while (e[-1 - bs] == '\\') bs++;
+			if (hit) { p = mask(v + 1, bs); continue; }
+		}
+		p = e; /* nem párosával lépünk: a szövegbe ágyazott JSON kulcsait is meg kell találni */
+	}
+}
+
+/* ---------- MQTT ---------- */
+#define NE 40
+static struct { long t; char k[40], v[200]; } ev[NE], sn[NE]; /* Zigbee-események és nyers üzenetek */
+static u32 evn, snn;
+static int mq = -1, mqst, sniff;
+static long mqnext, mqping, sniffed;
+static u8 mb[8192];
+static int mbn, mqskip;
+
+static void mq_close(void) { if (mq >= 0) close(mq); mq = -1; mqst = 0; mbn = mqskip = 0; mqnext = now() + 10; }
+static void mq_send(const void *b, int n) { if (send(mq, b, n, MSG_NOSIGNAL) != n) mq_close(); }
+static void mq_topic(int sub, const char *t) {
+	u8 b[64];
+	int n = strlen(t);
+	b[0] = sub ? 0x82 : 0xA2; b[1] = 4 + n + sub; b[2] = 0; b[3] = 1; b[4] = 0; b[5] = n;
+	memcpy(b + 6, t, n);
+	b[6 + n] = 0;
+	mq_send(b, 6 + n + sub);
+}
+static void mq_open(void) {
+	mqnext = now() + 10;
+	mq = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+	struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = htons(MQPORT), .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+	if (connect(mq, (void *)&a, sizeof a)) { mq_close(); return; }
+	fcntl(mq, F_SETFL, O_NONBLOCK);
+	mqping = now(); sniff = 0;
+	mq_send("\x10\x12\0\4MQTT\4\2\0\x78\0\6gwinfo", 20);
+}
+static void add(typeof(ev[0]) *r, u32 *n, const char *k, int kn, const char *v, int vn) {
+	typeof(ev[0]) *e = &r[(*n)++ % NE];
+	e->t = now();
+	snprintf(e->k, sizeof e->k, "%.*s", kn, k);
+	snprintf(e->v, sizeof e->v, "%.*s", vn, v);
+}
+static void on_msg(const char *t, int tn, char *p, int n) {
+	char sv = p[n];
+	p[n] = 0;
+	if (sniff) {
+		redact(p);
+		add(sn, &snn, t, tn, p, n);
+	}
+	char *d;
+	if (tn == 11 && !memcmp(t, "zigbee/send", 11) && strstr(p, "\"cmd\":\"report\"") && (d = strstr(p, "\"did\":\""))) {
+		d += 7;
+		int dn = strcspn(d, "\"");
+		for (char *r = p; (r = strstr(r, "\"res_name\":\""));) {
+			r += 12;
+			int rn = strcspn(r, "\"");
+			char *v = strstr(r, "\"value\":"), txt[80];
+			if (!v) break;
+			v += 8;
+			snprintf(txt, sizeof txt, "%.*s=%.*s", rn < 24 ? rn : 24, r, (int)strcspn(v, ",}"), v);
+			/* 13.x gomb, 3.x/4.x kimenet, 0.x mérés, 8.0.2008/2001 elem */
+			if (*r != '8' || !strncmp(r, "8.0.2008", 8) || !strncmp(r, "8.0.2001", 8)) add(ev, &evn, d, dn, txt, strlen(txt));
+		}
+	}
+	p[n] = sv;
+}
+static void mq_read(void) {
+	int r = recv(mq, mb + mbn, sizeof mb - 1 - mbn, 0);
+	if (r <= 0) { if (r == 0 || (errno != EAGAIN && errno != EINTR)) mq_close(); return; }
+	if (mqskip) { /* túl nagy üzenet maradékának eldobása */
+		int d = r < mqskip ? r : mqskip;
+		mqskip -= d;
+		memmove(mb, mb + d, r -= d);
+	}
+	mbn += r;
+	for (;;) {
+		int l = 0, i = 1, sh = 0;
+		for (;; i++, sh += 7) {
+			if (i > 4) { mq_close(); return; }
+			if (i >= mbn) return;
+			l |= (mb[i] & 127) << sh;
+			if (!(mb[i] & 128)) break;
+		}
+		i++;
+		if (i + l > (int)sizeof mb - 1) { mqskip = i + l - mbn; mbn = 0; return; }
+		if (i + l > mbn) return;
+		u8 *b = mb + i;
+		if (mb[0] >> 4 == 2) {
+			if (l < 2 || b[1]) { mq_close(); return; }
+			mqst = 1;
+			mq_topic(1, "zigbee/send");
+			if (mq < 0) return;
+		} else if (mb[0] >> 4 == 3 && l >= 2) {
+			int tn = b[0] << 8 | b[1], o = 2 + tn + (mb[0] & 6 ? 2 : 0);
+			if (o <= l) on_msg((char *)b + 2, tn, (char *)b + o, l - o);
+		}
+		mbn -= i + l;
+		memmove(mb, mb + i + l, mbn);
+	}
+}
+static void mq_tick(void) {
+	long t = now();
+	if (mq < 0) { if (t >= mqnext) mq_open(); return; }
+	if (t - mqping >= 50) { mqping = t; mq_send("\xC0\0", 2); if (mq < 0) return; }
+	int want = t - sniffed < 15;
+	if (mqst && want != sniff) { /* a nyers lehallgatás csak addig megy, amíg nézed */
+		sniff = want;
+		mq_topic(1, want ? "#" : "zigbee/send");
+		if (mq >= 0) mq_topic(0, want ? "zigbee/send" : "#");
+	}
+}
+
+/* ---------- SQLite-olvasó: csak a kért, nem titkos oszlopokat adja vissza ---------- */
+typedef struct { int type; long num; const u8 *s; int len; } Col;
+static int dbf = -1, pgs;
+static int be(const u8 *p, int n) { int v = 0; while (n--) v = v << 8 | *p++; return v; }
+static const u8 *vi(const u8 *p, const u8 *e, long long *v) {
+	*v = 0;
+	for (int i = 0; i < 9 && p < e; i++) { *v = *v << 7 | (*p & 127); if (!(*p++ & 128)) break; }
+	return p;
+}
+static void walk(int pg, int depth, void (*cb)(Col *, int, void *), void *u) {
+	u8 *b;
+	if (depth > 6 || pg < 1 || on > sizeof out - 2048 || !(b = malloc(pgs))) return;
+	if (pread(dbf, b, pgs, (off_t)(pg - 1) * pgs) == pgs) {
+		u8 *h = b + (pg == 1 ? 100 : 0);
+		int n = be(h + 3, 2), in = h[0] == 5;
+		if ((in || h[0] == 13) && h - b + (in ? 12 : 8) + 2 * n <= pgs) for (int i = 0; i < n; i++) {
+			int o = be(h + (in ? 12 : 8) + 2 * i, 2);
+			if (o + 4 > pgs) continue;
+			if (in) { walk(be(b + o, 4), depth + 1, cb, u); continue; }
+			long long pl, x;
+			const u8 *p = vi(b + o, b + pgs, &pl), *e = b + pgs;
+			p = vi(p, e, &x);
+			int X = pgs - 35, M = (pgs - 12) * 32 / 255 - 23;
+			long long loc = pl;
+			if (pl > X) { loc = M + (pl - M) % (pgs - 4); if (loc > X) loc = M; }
+			if (loc < 1 || p + loc > e) continue;
+			e = p + loc;
+			const u8 *q = vi(p, e, &x), *hd = p + x;
+			if (x < 1 || hd > e) continue;
+			Col c[8];
+			int k = 0;
+			const u8 *d = hd;
+			while (q < hd && k < 8) {
+				long long t;
+				q = vi(q, hd, &t);
+				static const u8 L[] = {0,1,2,3,4,6,8,8,0,0,0,0};
+				long long len = t < 12 ? L[t < 0 ? 0 : t] : (t - 12) / 2;
+				if (d + len > e || len < 0) break;
+				c[k].type = t; c[k].s = d; c[k].len = len;
+				c[k].num = t == 9 ? 1 : t >= 1 && t <= 4 ? be(d, len) : 0;
+				d += len;
+				k++;
+			}
+			cb(c, k, u);
+		}
+		if (in) walk(be(h + 8, 4), depth + 1, cb, u);
+	}
+	free(b);
+}
+struct F { const char *n; int root; };
+static void find_cb(Col *c, int k, void *u) {
+	struct F *f = u;
+	if (k >= 4 && c[0].len == 5 && !memcmp(c[0].s, "table", 5) && c[1].len == (int)strlen(f->n) && !memcmp(c[1].s, f->n, c[1].len)) f->root = c[3].num;
+}
+static int first;
+static void ble_cb(Col *c, int k, void *u) {
+	if (k < 3 || c[1].len != 12) return;
+	char m[18], pd[12];
+	int mesh = u != 0;
+	const char *s = (const char *)c[1].s;
+	for (int i = 0; i < 6; i++) { /* a normál táblában fordított a MAC-sorrend */
+		int q = mesh ? i : 5 - i;
+		m[i * 3] = s[q * 2]; m[i * 3 + 1] = s[q * 2 + 1]; m[i * 3 + 2] = i < 5 ? ':' : 0;
+	}
+	snprintf(pd, sizeof pd, "%ld", c[2].num);
+	char *nm = name_of(pd);
+	P("%s{\"mac\":", first++ ? "," : ""); J(m);
+	P(",\"pid\":%s,\"mesh\":%d,\"name\":", pd, mesh); J(nm ? nm : ""); P("}");
+}
+static void api_ble(void) {
+	char f[256];
+	u8 h[100];
+	snprintf(f, sizeof f, "%s/data/miio/mible_local.db", ROOT);
+	P("{\"devs\":[");
+	first = 0;
+	int ok = 0;
+	dbf = open(f, O_RDONLY | O_CLOEXEC);
+	if (dbf >= 0 && pread(dbf, h, 100, 0) == 100 && !memcmp(h, "SQLite format 3", 16)) {
+		pgs = be(h + 16, 2);
+		if (pgs == 1) pgs = 65536;
+		if (pgs >= 512) {
+			ok = 1;
+			struct F a = {"gateway_authed_table", 0}, m = {"mesh_device_v3", 0};
+			walk(1, 0, find_cb, &a); walk(1, 0, find_cb, &m);
+			if (a.root) walk(a.root, 0, ble_cb, 0);
+			if (m.root) walk(m.root, 0, ble_cb, (void *)1);
+		}
+	}
+	if (dbf >= 0) close(dbf);
+	P("],\"ok\":%d}", ok);
+}
+
+/* ---------- API ---------- */
+static void api_live(int since) {
+	u32 s = evn > NE ? evn - NE : 0;
+	if ((u32)since > s && (u32)since <= evn) s = since;
+	P("{\"now\":%ld,\"mqtt\":%d,\"n\":%u,\"ev\":[", now(), mqst, evn);
+	for (u32 i = s; i < evn; i++) { P("%s[%ld,", i > s ? "," : "", ev[i % NE].t); J(ev[i % NE].k); P(","); J(ev[i % NE].v); P("]"); }
+	P("]}");
+}
+static void api_sniff(void) {
+	sniffed = now();
+	mq_tick();
+	P("{\"on\":%d,\"m\":[", sniff);
+	for (u32 i = snn > NE ? snn - NE : 0, f = i; i < snn; i++) { P("%s[%ld,", i > f ? "," : "", sn[i % NE].t); J(sn[i % NE].k); P(","); J(sn[i % NE].v); P("]"); }
+	P("]}");
+}
+static void kv(const char *b, const char *k, const char *as) { /* kulcs=érték sorból */
+	char q[40];
+	snprintf(q, sizeof q, "\n%s=", k);
+	const char *p = !strncmp(b, q + 1, strlen(q) - 1) ? b - 1 : strstr(b, q);
+	P(",\"%s\":", as);
+	if (p) { p += strlen(q); Jn(p, strcspn(p, "\r\n")); } else P("\"\"");
+}
+static void api_sys(void) {
+	char b[4096];
+	struct statvfs v;
+	char f[128];
+	double up = 0;
+	rd("/proc/uptime", b, sizeof b); up = atof(b);
+	P("{\"up\":%ld", (long)up);
+	rd("/proc/loadavg", b, sizeof b); b[strcspn(b, " \n")] = 0; P(",\"load\":"); J(b);
+	rd("/proc/meminfo", b, sizeof b);
+	long av = field(b, "MemAvailable:");
+	if (!av) av = field(b, "MemFree:") + field(b, "Buffers:") + field(b, "\nCached:");
+	P(",\"mem\":%ld,\"avail\":%ld", field(b, "MemTotal:"), av);
+	snprintf(f, sizeof f, "%s/data", ROOT);
+	if (!statvfs(f, &v)) P(",\"disk\":%lu,\"free\":%lu", (unsigned long)((uint64_t)v.f_blocks * v.f_frsize / 1024), (unsigned long)((uint64_t)v.f_bavail * v.f_frsize / 1024));
+	rd("/etc/rootfs_fw_info", b, sizeof b); kv(b, "version", "fw"); kv(b, "mod", "mod");
+	rd("/data/miio/device.country", b, sizeof b); b[strcspn(b, "\r\n")] = 0; P(",\"region\":"); J(b);
+	rd("/proc/version", b, sizeof b); b[strcspn(b, "(")] = 0; P(",\"kernel\":"); J(b);
+	rd("/proc/self/statm", b, sizeof b); char *r = strchr(b, ' '); P(",\"self\":%ld}", r ? atol(r) * (sysconf(_SC_PAGESIZE) / 1024) : 0);
+}
+static void api_wifi(void) {
+	char b[2048];
+	char *a[] = {"wpa_cli", "-i", (char *)IFACE, "status", 0}, *s[] = {"wpa_cli", "-i", (char *)IFACE, "signal_poll", 0};
+	run(a, b, sizeof b, 1500);
+	P("{\"x\":0"); kv(b, "ssid", "ssid"); kv(b, "wpa_state", "state"); kv(b, "ip_address", "ip"); kv(b, "freq", "freq");
+	kv(b, "key_mgmt", "sec"); kv(b, "group_cipher", "group");
+	run(s, b, sizeof b, 1500);
+	kv(b, "RSSI", "rssi"); kv(b, "LINKSPEED", "speed"); P("}");
+}
+static void api_procs(void) {
+	static const char *want[] = {"mosquitto", "miio_agent", "miio_client", "basic_gw", "basic_app", "Lumi_Z3GatewayH", "zigbee_agent", "zigbee_gw", "silabs_ncp_bt", "mijia_automatio", "homekitserver", "central_lite", 0};
+	int seen[16] = {0};
+	char f[64], b[256];
+	snprintf(f, sizeof f, "%s/proc", ROOT);
+	DIR *d = opendir(f);
+	struct dirent *e;
+	P("{\"p\":[");
+	int n = 0;
+	while (d && (e = readdir(d))) {
+		if (!isdigit((u8)e->d_name[0])) continue;
+		snprintf(f, sizeof f, "/proc/%.12s/statm", e->d_name);
+		if (rd(f, b, sizeof b) < 1) continue;
+		char *r = strchr(b, ' ');
+		long kb = r ? atol(r) * (sysconf(_SC_PAGESIZE) / 1024) : 0;
+		if (!kb) continue; /* kernelszál */
+		snprintf(f, sizeof f, "/proc/%.12s/comm", e->d_name);
+		rd(f, b, sizeof b); b[strcspn(b, "\n")] = 0;
+		for (int i = 0; want[i]; i++) if (!strcmp(b, want[i])) seen[i] = 1;
+		P("%s[", n++ ? "," : ""); J(b); P(",%ld]", kb);
+	}
+	if (d) closedir(d);
+	P("],\"missing\":[");
+	n = 0;
+	for (int i = 0; want[i]; i++) if (!seen[i]) { P("%s", n++ ? "," : ""); J(want[i]); }
+	P("]}");
+}
+static void api_zb(void) {
+	char *b = malloc(65536);
+	P("[");
+	int n = 0;
+	if (b && rd("/data/zigbee/device.info", b, 65536) > 0) for (char *p = b; (p = strstr(p, "\"model\":\""));) {
+		char m[64], di[64] = "";
+		snprintf(m, sizeof m, "%.*s", (int)strcspn(p + 9, "\""), p + 9);
+		char *s = p, *e = p; /* az objektum határai */
+		while (s > b && *s != '{') s--;
+		e += strcspn(e, "}");
+		char *q = strstr(s, "\"did\":\"");
+		if (q && q < e) snprintf(di, sizeof di, "%.*s", (int)strcspn(q + 7, "\""), q + 7);
+		char *nm = name_of(m);
+		P("%s{\"did\":", n++ ? "," : ""); J(di); P(",\"model\":"); J(m); P(",\"name\":"); J(nm ? nm : ""); P("}");
+		p = e;
+	}
+	free(b);
+	P("]");
+}
+static void emit(int r) { /* miIO-válasz kiírása */
+	P("{\"ok\":%d,\"r\":", r == 0);
+	if (r < 0) J(mierr ? mierr : "nincs válasz");
+	else { redact(ans); J(ans); }
+	P("}");
+}
+static void api_ctl(void) {
+	char p[700];
+	int n = snprintf(p, sizeof p, "[{\"did\":\"%s\",\"siid\":6,\"piid\":6}", did());
+	static const int pi[] = {1, 9, 10, 11, 22};
+	for (int i = 0; i < 5; i++) n += snprintf(p + n, sizeof p - n, ",{\"did\":\"%s\",\"siid\":3,\"piid\":%d}", did(), pi[i]);
+	snprintf(p + n, sizeof p - n, "]");
+	emit(miio("get_properties", p));
+}
+static void api_probe(int si) { /* melyik tulajdonság létezik? csak olvas */
+	P("[");
+	for (int c = 0; c < 3; c++) {
+		char p[900];
+		int n = 0;
+		for (int i = 1; i <= 10; i++) n += snprintf(p + n, sizeof p - n, "%s{\"did\":\"%s\",\"siid\":%d,\"piid\":%d}", i > 1 ? "," : "[", did(), si, c * 10 + i);
+		snprintf(p + n, sizeof p - n, "]");
+		int r = miio("get_properties", p);
+		P("%s", c ? "," : "");
+		emit(r);
+		if (r < 0) break;
+	}
+	P("]");
+}
+/* csak lekérdező üzenetek; ezeken kívül mást az oldal nem tud elküldeni */
+static const char *Q[] = {"miIO.info", "miIO.get_ota_state", "miIO.get_ota_progress", "miIO.get_time_info", "miIO.get_all_rules", "miIO.get_mijia_local_auto_ver",
+	"miIO.query_scene_timestamp", "miIO.ble_gateway_state", "miIO.ble_gateway_version", "miIO.ble_mesh_relay_get", "miIO.ble_mesh_ttl_get", "miIO.ble_mesh_frnd_get",
+	"miIO.bind_stat", "get_arming_state", "get_timezone", "get_time", "get_fw_ver", "get_zigbee_channel", "get_zigbee_version", "get_transmit_power", "get_coordinator_info",
+	"get_device_list", "get_hk_ver", "get_miio_client_ver", "get_common_lib_version", "get_mem", "get_delay", "get_timer", 0};
+static void api_methods(void) { P("["); for (int i = 0; Q[i]; i++) { P("%s", i ? "," : ""); J(Q[i]); } P("]"); }
+
+static void lsdir(const char *key, const char *dir) {
+	char f[128];
+	snprintf(f, sizeof f, "%s%s", ROOT, dir);
+	DIR *d = opendir(f);
+	struct dirent *e;
+	int n = 0;
+	P("\"%s\":[", key);
+	while (d && (e = readdir(d)) && on < sizeof out - 4096) if (e->d_name[0] != '.') { P("%s", n++ ? "," : ""); J(e->d_name); }
+	if (d) closedir(d);
+	P("],");
+}
+static void api_hw(void) { /* hardver- és rendszerleltár */
+	char f[300], b[3000], a[300];
+	P("{");
+	lsdir("dev", "/dev"); lsdir("bin", "/bin"); lsdir("net", "/sys/class/net"); lsdir("cls", "/sys/class");
+	P("\"gpio\":[");
+	snprintf(f, sizeof f, "%s/sys/class/gpio", ROOT);
+	DIR *d = opendir(f);
+	struct dirent *e;
+	int n = 0;
+	while (d && (e = readdir(d))) if (!strncmp(e->d_name, "gpio", 4) && isdigit((u8)e->d_name[4])) {
+		snprintf(f, sizeof f, "/sys/class/gpio/%.20s/direction", e->d_name); rd(f, a, 20); a[strcspn(a, "\n")] = 0;
+		snprintf(f, sizeof f, "/sys/class/gpio/%.20s/value", e->d_name); rd(f, b, 20); b[strcspn(b, "\n")] = 0;
+		P("%s[", n++ ? "," : ""); J(e->d_name); P(","); J(a); P(","); J(b); P("]");
+	}
+	if (d) closedir(d);
+	P("]");
+	static const char *t[] = {"mtd", "/proc/mtd", "cpu", "/proc/cpuinfo", "irq", "/proc/interrupts", "input", "/proc/bus/input/devices", "fs", "/proc/filesystems", "drv", "/proc/devices", 0};
+	for (int i = 0; t[i]; i += 2) { rd(t[i + 1], b, sizeof b); P(",\"%s\":", t[i]); J(b); }
+	P("}");
+}
+
+/* ---------- hálózati felderítés ---------- */
+static void row(struct in_addr ip, const char *src, const char *txt, int n) {
+	P("%s[", first++ ? "," : ""); J(inet_ntoa(ip)); P(","); J(src); P(","); Jn(txt, n); P("]");
+}
+static int dn(const u8 *m, int n, int o, char *r, int rn) { /* DNS-név; a név utáni pozíciót adja vissza */
+	int end = -1, k = 0, hops = 0;
+	while (o < n) {
+		int l = m[o];
+		if (l >= 192) { if (o + 1 >= n || ++hops > 10) return -1; if (end < 0) end = o + 2; o = (l & 63) << 8 | m[o + 1]; continue; }
+		if (!l) { r[k] = 0; return end < 0 ? o + 1 : end; }
+		if (o + 1 + l > n || k + l + 2 > rn) return -1;
+		if (k) r[k++] = '.';
+		memcpy(r + k, m + o + 1, l);
+		k += l; o += l + 1;
+	}
+	return -1;
+}
+static void api_lan(void) {
+	int s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0), one = 1;
+	struct ifreq q = {0};
+	snprintf(q.ifr_name, sizeof q.ifr_name, "%s", IFACE);
+	u32 ip = 0, mask = 0;
+	if (!ioctl(s, SIOCGIFADDR, &q)) ip = ntohl(((struct sockaddr_in *)&q.ifr_addr)->sin_addr.s_addr);
+	if (!ioctl(s, SIOCGIFNETMASK, &q)) mask = ntohl(((struct sockaddr_in *)&q.ifr_netmask)->sin_addr.s_addr);
+	setsockopt(s, SOL_SOCKET, SO_BROADCAST, &one, sizeof one);
+	struct in_addr me = {htonl(ip)};
+	if (ip) setsockopt(s, IPPROTO_IP, IP_MULTICAST_IF, &me, sizeof me);
+	struct sockaddr_in a = {.sin_family = AF_INET};
+	P("{\"ip\":"); J(inet_ntoa(me)); P(",\"r\":[");
+	first = 0;
+	#define TO(ad, po, d, l) (a.sin_addr.s_addr = ad, a.sin_port = htons(po), sendto(s, d, l, MSG_DONTWAIT, (void *)&a, sizeof a))
+	if (ip && mask >= 0xFFFFFE00) for (u32 h = (ip & mask) + 1; h < (ip | ~mask); h++) if (h != ip) TO(htonl(h), 9, "", 0); /* csak az ARP-tábla feltöltéséhez */
+	static const char Y[] = "M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1982\r\nMAN: \"ssdp:discover\"\r\nST: wifi_bulb\r\n\r\n";
+	static const char U[] = "M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 1\r\nST: upnp:rootdevice\r\n\r\n";
+	static const u8 D[] = "\0\0\0\0\0\5\0\0\0\0\0\0"
+		"\5_miio\4_udp\5local\0\0\14\200\1" "\13_googlecast\4_tcp\5local\0\0\14\200\1" "\4_hap\4_tcp\5local\0\0\14\200\1"
+		"\5_http\4_tcp\5local\0\0\14\200\1" "\10_airplay\4_tcp\5local\0\0\14\200\1";
+	for (int i = 0; i < 2; i++) {
+		TO(ip ? htonl(ip | ~mask) : INADDR_BROADCAST, 54321, HELLO, 32);
+		TO(inet_addr("239.255.255.250"), 1982, Y, sizeof Y - 1);
+		TO(inet_addr("239.255.255.250"), 1900, U, sizeof U - 1);
+		TO(inet_addr("224.0.0.251"), 5353, D, sizeof D - 1);
+		struct timespec t0, t;
+		clock_gettime(CLOCK_MONOTONIC, &t0);
+		for (;;) {
+			clock_gettime(CLOCK_MONOTONIC, &t);
+			int left = 1300 - (t.tv_sec - t0.tv_sec) * 1000 - (t.tv_nsec - t0.tv_nsec) / 1000000;
+			struct pollfd f = {s, POLLIN, 0};
+			if (left <= 0 || poll(&f, 1, left) <= 0) break;
+			char m[1500];
+			struct sockaddr_in r;
+			socklen_t rl = sizeof r;
+			int n = recvfrom(s, m, sizeof m - 1, MSG_DONTWAIT, (void *)&r, &rl);
+			if (n < 0) continue; /* pl. ICMP-visszautasítás */
+			if (on > sizeof out - 4096) break;
+			m[n] = 0;
+			int po = ntohs(r.sin_port);
+			if (po == 54321 && n >= 32 && m[0] == 0x21) { /* a választ adó eszköz tokenjét szándékosan nem írjuk ki */
+				char t2[40];
+				snprintf(t2, sizeof t2, "did %u", (u32)be((u8 *)m + 8, 4));
+				row(r.sin_addr, "miio", t2, strlen(t2));
+			} else if (!strncmp(m, "HTTP/1.1 200", 12)) {
+				static const char *H[] = {"\nmodel:", "\nMODEL:", "\nSERVER:", "\nServer:", "\nserver:", 0};
+				int yee = strstr(m, "yeelight://") != 0;
+				for (int k = 0; H[k]; k++) {
+					char *p = strstr(m, H[k]);
+					if (!p) continue;
+					p += strlen(H[k]) + strspn(p + strlen(H[k]), " ");
+					row(r.sin_addr, yee ? "yeelight" : "upnp", p, strcspn(p, "\r\n"));
+					break;
+				}
+			} else if (po == 5353 && n > 12) {
+				u8 *z = (u8 *)m;
+				int o = 12, qd = be(z + 4, 2), an = be(z + 6, 2);
+				char nm[256], tg[256];
+				while (qd-- > 0 && o > 0) { o = dn(z, n, o, nm, sizeof nm); if (o > 0) o += 4; }
+				while (an-- > 0 && o > 0) {
+					o = dn(z, n, o, nm, sizeof nm);
+					if (o < 0 || o + 10 > n) break;
+					int ty = be(z + o, 2), l = be(z + o + 8, 2);
+					o += 10;
+					if (o + l > n) break;
+					if (ty == 12 && dn(z, n, o, tg, sizeof tg) > 0) { char *c = strstr(tg, "._"); if (c) row(r.sin_addr, "mdns", tg, strlen(tg)); }
+					o += l;
+				}
+			}
+		}
+	}
+	close(s);
+	P("],\"arp\":[");
+	char *b = malloc(16384);
+	int n = 0;
+	if (b && rd("/proc/net/arp", b, 16384) > 0) for (char *l = strchr(b, '\n'); l && l[1]; l = strchr(l + 1, '\n')) {
+		char i[32], m[32], fl[16];
+		if (sscanf(l + 1, "%31s %*s %15s %31s", i, fl, m) == 3 && strtol(fl, 0, 16) & 2) { P("%s[", n++ ? "," : ""); J(i); P(","); J(m); P("]"); }
+	}
+	free(b);
+	P("]}");
+}
+static void api_aps(void) {
+	static char b[8192];
+	char *a[] = {"wpa_cli", "-i", (char *)IFACE, "scan", 0}, *r[] = {"wpa_cli", "-i", (char *)IFACE, "scan_results", 0};
+	run(a, b, sizeof b, 1500);
+	sleep(3);
+	run(r, b, sizeof b, 1500);
+	P("[");
+	int n = 0;
+	for (char *l = strchr(b, '\n'); l && l[1]; l = strchr(l + 1, '\n')) {
+		char *c[5];
+		int k = 0;
+		for (char *p = l + 1; k < 5; p++) { c[k++] = p; p += strcspn(p, "\t\n"); if (*p != '\t') break; }
+		if (k < 4) continue;
+		P("%s[%d,%d,", n++ ? "," : "", atoi(c[1]), atoi(c[2])); Jn(c[3], strcspn(c[3], "\t\n")); P(",");
+		if (k > 4) Jn(c[4], strcspn(c[4], "\n")); else P("\"\"");
+		P("]");
+	}
+	P("]");
+}
+
+/* ---------- vezérlés ---------- */
+static int put(const char *p, const char *v) {
+	char f[256];
+	snprintf(f, sizeof f, "%s%s", ROOT, p);
+	int fd = open(f, O_WRONLY | O_CLOEXEC), r = fd >= 0 && write(fd, v, strlen(v)) > 0;
+	if (fd >= 0) close(fd);
+	return r;
+}
+static void act(const char *c, int v) {
+	char p[200];
+	if (!strcmp(c, "led") && v >= 0 && v < 8) {
+		int ok = put("/sys/class/gpio/gpio57/value", v & 1 ? "1" : "0") & put("/sys/class/gpio/gpio56/value", v & 2 ? "1" : "0") & put("/sys/class/gpio/gpio54/value", v & 4 ? "1" : "0");
+		P("{\"ok\":%d,\"r\":\"%s\"}", ok, ok ? "" : "a LED lábai nem írhatók");
+	} else if (!strcmp(c, "night") && (v == 0 || v == 1)) {
+		snprintf(p, sizeof p, "[{\"did\":\"%s\",\"siid\":6,\"piid\":6,\"value\":%d}]", did(), v);
+		emit(miio("set_properties", p));
+	} else if (!strcmp(c, "arm") && v >= 0 && v < 4) {
+		snprintf(p, sizeof p, "[{\"did\":\"%s\",\"siid\":3,\"piid\":1,\"value\":%d}]", did(), v);
+		emit(miio("set_properties", p));
+	} else if (!strcmp(c, "beep") && v >= 0 && v < 4) { /* 0: stop, 1–3: hangerő, 1 másodperc */
+		int s = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0), ok = 0;
+		struct sockaddr_un u = {.sun_family = AF_UNIX};
+		snprintf(u.sun_path, sizeof u.sun_path, "%s/tmp/miio_agent.socket", ROOT);
+		if (!connect(s, (void *)&u, sizeof u)) {
+			char m[160], w[24] = "stop_alarm";
+			if (v) snprintf(w, sizeof w, "start_alarm,1,%d", v);
+			int n = snprintf(m, sizeof m, "{\"id\":%ld,\"_to\":1,\"method\":\"local.status\",\"params\":\"%s\"}", now() % 1000000, w);
+			ok = send(s, m, n, MSG_NOSIGNAL) == n;
+			usleep(100000);
+		}
+		close(s);
+		P("{\"ok\":%d,\"r\":\"%s\"}", ok, ok ? "elküldve" : "a belső csatorna nem érhető el");
+	} else if (!strcmp(c, "reboot") && v == 1) {
+		P("{\"ok\":1,\"r\":\"\"}");
+	} else P("{\"ok\":0,\"r\":\"ismeretlen művelet\"}");
+}
+
+/* ---------- HTTP ---------- */
+static void reply(int fd, const char *st, const char *ty, const char *ex, const void *b, size_t n) {
+	char h[400];
+	int k = snprintf(h, sizeof h, "HTTP/1.1 %s\r\nContent-Type: %s\r\nContent-Length: %u\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nCache-Control: no-store\r\n%s\r\n", st, ty, (unsigned)n, ex);
+	send(fd, h, k, MSG_NOSIGNAL | MSG_MORE);
+	for (const char *p = b; n;) { ssize_t r = send(fd, p, n, MSG_NOSIGNAL); if (r <= 0) break; p += r; n -= r; }
+}
+static int qint(const char *u, const char *k) {
+	const char *p = strchr(u, '?');
+	size_t n = strlen(k);
+	for (; p && *p; p = strchr(p + 1, '&')) if (!strncmp(p + 1, k, n) && p[1 + n] == '=' && isdigit((u8)p[2 + n])) return atoi(p + 2 + n);
+	return -1;
+}
+static void serve(int fd, char *r) {
+	char me[8], u[128];
+	int one = 0;
+	struct timeval tv = {4, 0};
+	fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) & ~O_NONBLOCK);
+	setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+	(void)one;
+	if (sscanf(r, "%7s %127s", me, u) != 2) return;
+	/* csak IP-címen szólítható meg (DNS-rebinding ellen) */
+	char *h = strcasestr(r, "\r\nhost:");
+	if (h) {
+		h += 7; h += strspn(h, " ");
+		int l = strcspn(h, "\r\n"), good = (int)strspn(h, "0123456789.:") == l || (!strncmp(h, "localhost", 9) && (l == 9 || h[9] == ':'));
+		if (!good) { reply(fd, "403 Forbidden", "text/plain; charset=utf-8", "", "Az oldalt az IP-címén nyisd meg.", strlen("Az oldalt az IP-címén nyisd meg.")); return; }
+	}
+	int post = !strcmp(me, "POST");
+	if (!post && strcmp(me, "GET")) { reply(fd, "405 Method Not Allowed", "text/plain", "", "", 0); return; }
+	if (!post && (!strcmp(u, "/") || !strncmp(u, "/?", 2))) {
+		reply(fd, "200 OK", "text/html; charset=utf-8", "Content-Encoding: gzip\r\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'\r\n", PAGE, sizeof PAGE);
+		return;
+	}
+	on = 0; out[0] = 0;
+	char path[64];
+	snprintf(path, sizeof path, "%.*s", (int)strcspn(u, "?"), u);
+	int v = qint(u, "v"), boot = 0;
+	if (post) {
+		if (!strcasestr(r, "\r\nx-gw: 1\r\n")) { reply(fd, "403 Forbidden", "text/plain", "", "", 0); return; } /* idegen oldalról nem hívható */
+		if (!strncmp(path, "/do/", 4)) { act(path + 4, v); boot = !strcmp(path, "/do/reboot") && v == 1; }
+	} else if (!strcmp(path, "/a/live")) api_live(v);
+	else if (!strcmp(path, "/a/sys")) api_sys();
+	else if (!strcmp(path, "/a/wifi")) api_wifi();
+	else if (!strcmp(path, "/a/procs")) api_procs();
+	else if (!strcmp(path, "/a/zb")) api_zb();
+	else if (!strcmp(path, "/a/ble")) api_ble();
+	else if (!strcmp(path, "/a/ctl")) api_ctl();
+	else if (!strcmp(path, "/a/hw")) api_hw();
+	else if (!strcmp(path, "/a/sniff")) api_sniff();
+	else if (!strcmp(path, "/a/methods")) api_methods();
+	else if (!strcmp(path, "/a/ask") && v >= 0 && v < (int)(sizeof Q / sizeof *Q) - 1) emit(miio(Q[v], "[]"));
+	else if (!strcmp(path, "/a/probe") && v >= 1 && v <= 20) api_probe(v);
+	else if (!strcmp(path, "/a/lan")) api_lan();
+	else if (!strcmp(path, "/a/aps")) api_aps();
+	if (on) reply(fd, "200 OK", "application/json; charset=utf-8", "", out, on);
+	else reply(fd, "404 Not Found", "text/plain", "", "", 0);
+	if (boot) { shutdown(fd, SHUT_WR); usleep(300000); char b[8], *a[] = {"reboot", 0}; if (!*ROOT) run(a, b, sizeof b, 3000); }
+}
+
+#define NC 6
+static struct { int fd, n; long t; char b[2048]; } cl[NC];
+
+int main(int ac, char **av) {
+	int port = 8090, o;
+	while ((o = getopt(ac, av, "p:r:i:m:q:")) != -1) {
+		if (o == 'p') port = atoi(optarg);
+		else if (o == 'r') ROOT = optarg;
+		else if (o == 'i') IFACE = optarg;
+		else if (o == 'm') MIPORT = atoi(optarg);
+		else if (o == 'q') MQPORT = atoi(optarg);
+		else return 2;
+	}
+	signal(SIGPIPE, SIG_IGN);
+	int s = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0), one = 1;
+	setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+	struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = htons(port)};
+	if (bind(s, (void *)&a, sizeof a) || listen(s, 8)) { perror("bind"); return 1; }
+	for (int i = 0; i < NC; i++) cl[i].fd = -1;
+	for (;;) {
+		struct pollfd f[2 + NC];
+		mq_tick();
+		int busy = 0;
+		f[0] = (struct pollfd){s, POLLIN, 0};
+		f[1] = (struct pollfd){mq, POLLIN, 0};
+		for (int i = 0; i < NC; i++) { f[2 + i] = (struct pollfd){cl[i].fd, POLLIN, 0}; busy |= cl[i].fd >= 0; }
+		int w = busy ? 2000 : mq < 0 || sniff ? 5000 : 30000;
+		if (poll(f, 2 + NC, w) < 0) continue;
+		if (mq >= 0 && f[1].fd == mq && f[1].revents) mq_read();
+		for (int i = 0; i < NC; i++) {
+			if (cl[i].fd < 0) continue;
+			int end = now() - cl[i].t > 10;
+			if (f[2 + i].fd == cl[i].fd && f[2 + i].revents) {
+				int r = recv(cl[i].fd, cl[i].b + cl[i].n, sizeof cl[i].b - 1 - cl[i].n, 0);
+				if (r <= 0) end = r == 0 || errno != EAGAIN;
+				else {
+					cl[i].n += r; cl[i].b[cl[i].n] = 0;
+					if (strstr(cl[i].b, "\r\n\r\n")) { serve(cl[i].fd, cl[i].b); end = 1; }
+					else if (cl[i].n >= (int)sizeof cl[i].b - 1) end = 1;
+				}
+			}
+			if (end) { close(cl[i].fd); cl[i].fd = -1; }
+		}
+		if (f[0].revents) {
+			int slot = -1, old = 0;
+			for (int i = 0; i < NC; i++) { if (cl[i].fd < 0) slot = i; if (cl[i].t < cl[old].t) old = i; }
+			if (slot < 0) { close(cl[old].fd); slot = old; } /* a legrégebbi tétlen kapcsolat helyére */
+			int c = accept4(s, 0, 0, SOCK_NONBLOCK | SOCK_CLOEXEC);
+			cl[slot].fd = c; cl[slot].n = 0; cl[slot].t = now();
+		}
+	}
+}
