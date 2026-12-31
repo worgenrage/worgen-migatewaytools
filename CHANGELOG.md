@@ -2,6 +2,13 @@
 
 Each module has its own version. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), the numbers follow [Semantic Versioning](https://semver.org/).
 
+## gwinfo 0.2.1 - 2026-12-31
+### Changed
+- The latest event stays visible in a bar at the bottom of the window; clicking it opens the last thirty
+
+### Fixed
+- A damaged `gwinfo.layout` no longer keeps the dashboard from loading; the original layout is shown, as when the file is missing
+
 ## gwinfo 0.2.0 - 2026-12-31
 ### Added
 - Edit mode on the dashboard: move cards and whole groups with a mouse, a finger or the arrow buttons, and hide or show cards. The layout is saved in `/data/worgen-migatewaytools/gwinfo.layout`, so every browser shows the same

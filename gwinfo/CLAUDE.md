@@ -48,7 +48,7 @@ The version is `VERSION` in `gwinfo.c`, nowhere else; the page and `--version` t
 
 ## Look of the page
 Three tabs. **Dashboard:** only what is proven to work (the part answered with a value, or the device is on the gateway's own list). **Discovery:** autodiscovery sorts everything into works / found but not usable here / no answer; the switches decide what the dashboard shows; the single tests are under "Detailed tests". **System:** status.
-The dashboard has the gateway and its own controls on the left (from 1100 px) and the groups lights, plugs, sensors and buttons on the right. What cannot be used right now is drawn smaller and goes last. Edit mode changes order and visibility; both are saved on the gateway. Every card goes through `card()` and `put()`.
+The dashboard has the gateway and its own controls on the left (from 1100 px) and the groups lights, plugs, sensors and buttons on the right. What cannot be used right now is drawn smaller and goes last. Edit mode changes order and visibility; both are saved on the gateway. Every card goes through `card()` and `put()`. The latest event is in a bar fixed to the bottom of the window (`shw()`), hidden while editing.
 The gateway on the dashboard lights its surroundings in the real LED colour; that is the only showpiece, keep the rest quiet. After setting something, ask the gateway again and say whether it really changed. No outside fonts, images or scripts. Check changes in light and dark mode and at 375 px width.
 
 ## API
