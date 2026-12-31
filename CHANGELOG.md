@@ -2,6 +2,20 @@
 
 Each module has its own version. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), the numbers follow [Semantic Versioning](https://semver.org/).
 
+## gwinfo 0.3.0 - 2026-12-31
+### Added
+- Settings page: upload the token list saved by Xiaomi Cloud Tokens Extractor with a preview before saving, see the devices without their tokens, remove one, restore one of the last five backups, change the password
+- The device list and its backups are encrypted (XChaCha20-Poly1305) with a random key that only the password opens (Argon2id). The password itself is no longer stored
+- First start in the browser: choose the password there instead of writing a file
+- A progress bar while the gateway works on a password
+- `--bench` measures how long a login takes on the gateway
+
+### Changed
+- `gwinfo.pass` and `gwinfo.devices` from earlier versions are converted at the first start; the password stays the same. **Earlier versions cannot read the converted files**, so save a copy before updating if you may want to go back
+- Up to 128 devices instead of 32
+- Thermometer readings survive a restart of the program, though not of the gateway
+- Logging out of every browser also removes the tokens from memory
+
 ## gwinfo 0.2.1 - 2026-12-31
 ### Changed
 - The latest event stays visible in a bar at the bottom of the window; clicking it opens the last thirty

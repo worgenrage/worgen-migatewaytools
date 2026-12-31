@@ -1,6 +1,6 @@
-/* gwinfo: lightweight web page for the Xiaomi mgl03 gateway. One process, one thread. Writes to flash only when the user saves the layout. */
+/* gwinfo: lightweight web page for the Xiaomi mgl03 gateway. One process, one thread. Writes to flash only when the user saves something. */
 #define _GNU_SOURCE
-#define VERSION "0.2.1" /* also add it to CHANGELOG.md */
+#define VERSION "0.3.0" /* also add it to CHANGELOG.md */
 #include <arpa/inet.h>
 #include <ctype.h>
 #include <dirent.h>
@@ -20,7 +20,9 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/klog.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/un.h>
 #include <sys/wait.h>
@@ -33,6 +35,7 @@
 typedef uint8_t u8;
 typedef uint32_t u32;
 #include "crypto.h"
+#include "monocypher.h"
 static const char *ROOT = "", *IFACE = "wlan0";
 static int MQPORT = 1883;
 
@@ -68,6 +71,7 @@ static void Jn(const char *s, size_t n) { /* JSON string */
 static void J(const char *s) { Jn(s, strlen(s)); }
 static int first; /* no comma before the first list item */
 static long now(void) { return time(0); }
+static long ms_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000 + t.tv_nsec / 1000000; }
 
 static int rd(const char *p, char *b, int n) {
 	char f[256];
@@ -122,11 +126,149 @@ static int run(char *const av[], char *b, int n, int ms) {
 	return t;
 }
 
+/* ---------- own files ---------- */
+#define OWNDIR "/data/worgen-migatewaytools"
+static int rnd(void *b, int n) { /* 0: all bytes are random */
+	int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC), r = fd >= 0 ? read(fd, b, n) : -1;
+	if (fd >= 0) close(fd);
+	return r != n;
+}
+static int stage(const char *p, const void *b, int n) { /* writes p.new; the old file is untouched */
+	char t[256];
+	snprintf(t, sizeof t, "%s" OWNDIR, ROOT);
+	mkdir(t, 0700);
+	snprintf(t, sizeof t, "%s%s.new", ROOT, p);
+	unlink(t);
+	int o = open(t, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600), ok = o >= 0 && write(o, b, n) == n && !fsync(o);
+	if (o >= 0) close(o);
+	if (!ok && o >= 0) unlink(t);
+	return ok;
+}
+static int commit(const char *p) { /* the old one stays until the new one is complete */
+	char f[256], t[256];
+	snprintf(f, sizeof f, "%s%s", ROOT, p);
+	snprintf(t, sizeof t, "%s%s.new", ROOT, p);
+	if (rename(t, f)) { unlink(t); return 0; }
+	snprintf(f, sizeof f, "%s" OWNDIR, ROOT);
+	int d = open(f, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	if (d >= 0) { fsync(d); close(d); }
+	return 1;
+}
+
+/* ---------- encryption ----------
+ * A random data key encrypts the device list and its backups. The data key itself is kept in gwinfo.pass, locked with a key made
+ * from the password. So the password is stored nowhere, a login is right if it opens the data key, and a new password only
+ * locks the same data key again. Algorithms: Argon2id and XChaCha20-Poly1305 from Monocypher. */
+#define PASS OWNDIR "/gwinfo.pass"
+#define SEALED "$gwinfo1$"
+enum { KB = 4096, ROUNDS = 3 }; /* memory (kB) and passes for new passwords; every file states its own */
+static u8 dk[32]; /* the data key, in memory only */
+static int unlocked;
+static struct Seal { u32 kb, rounds; u8 b[88]; } seal; /* b: salt 16, nonce 24, mac 16, locked data key 32 */
+static enum { FRESH, READY, BROKEN } vst; /* no password yet, there is one, the file cannot be used */
+static const char *vwhy = "";
+
+static const char *kdf(const char *pw, int n, const struct Seal *e, u8 key[32]) { /* slow on purpose; returns the problem or 0 */
+	char m[1024];
+	if (rd("/proc/meminfo", m, sizeof m) > 0 && field(m, "MemFree:") + field(m, "\nBuffers:") + field(m, "\nCached:") < (long)e->kb + 3072) return "The gateway has too little free memory right now. Try again a little later.";
+	void *w = malloc(e->kb * 1024);
+	if (!w) return "The gateway has too little free memory right now. Try again a little later.";
+	int pr = getpriority(PRIO_PROCESS, 0);
+	setpriority(PRIO_PROCESS, 0, 10); /* the stock programs come first */
+	crypto_argon2(key, 32, w, (crypto_argon2_config){CRYPTO_ARGON2_ID, e->kb, e->rounds, 1}, (crypto_argon2_inputs){(const u8 *)pw, e->b, n, 16}, crypto_argon2_no_extras);
+	setpriority(PRIO_PROCESS, 0, pr);
+	free(w);
+	return 0;
+}
+static int seal_ad(const struct Seal *e, u8 *a) { /* the settings are protected as well */
+	char t[40];
+	int n = snprintf(t, sizeof t, SEALED "%u$%u$", (unsigned)e->kb, (unsigned)e->rounds);
+	memcpy(a, t, n); memcpy(a + n, e->b, 16);
+	return n + 16;
+}
+static int seal_read(const char *p, struct Seal *e) { /* 1: fine */
+	unsigned k, r, x;
+	int n = 0;
+	if (sscanf(p, SEALED "%u$%u$%n", &k, &r, &n) != 2 || !n || k < 8 || k > 16384 || !r || r > 20 || strspn(p + n, "0123456789abcdef") != 176) return 0;
+	for (int i = 0; i < 88; i++) { sscanf(p + n + 2 * i, "%2x", &x); e->b[i] = x; }
+	e->kb = k; e->rounds = r;
+	return 1;
+}
+static int seal_open(const struct Seal *e, const u8 *key, u8 *to) { u8 a[64]; int n = seal_ad(e, a); return !crypto_aead_unlock(to, e->b + 40, key, e->b + 16, a, n, e->b + 56, 32); }
+static const char *seal_make(const char *pw, int n) { /* locks dk with a password and replaces gwinfo.pass; returns the problem or 0 */
+	struct Seal e = {KB, ROUNDS, {0}}, c;
+	u8 key[32], a[64], t[32];
+	char f[300];
+	const char *r;
+	if (rnd(e.b, 40)) return "There is no source of random numbers.";
+	if ((r = kdf(pw, n, &e, key))) return r;
+	int al = seal_ad(&e, a), k = snprintf(f, sizeof f, SEALED "%u$%u$", (unsigned)e.kb, (unsigned)e.rounds);
+	crypto_aead_lock(e.b + 56, e.b + 40, key, e.b + 16, a, al, dk, 32);
+	for (int i = 0; i < 88; i++) k += snprintf(f + k, sizeof f - k, "%02x", e.b[i]);
+	f[k++] = '\n';
+	r = "The password file cannot be written.";
+	if (stage(PASS, f, k)) { /* does the new file really open the data key? only then may it replace the old one */
+		rd(PASS ".new", f, sizeof f);
+		if (seal_read(f, &c) && seal_open(&c, key, t) && !crypto_verify32(t, dk) && commit(PASS)) { seal = c; vst = READY; r = 0; }
+	}
+	crypto_wipe(key, 32); crypto_wipe(t, 32);
+	return r;
+}
+static void lock(void);
+static int new_sess(void);
+static void dev_load(void);
+static void vault(void) { /* looks at gwinfo.pass again; a password in plain text (older version, or a forgotten password) is locked away at once */
+	char b[512];
+	int n = rd(PASS, b, sizeof b);
+	if (n < 0) { vst = errno == ENOENT ? FRESH : BROKEN; vwhy = "gwinfo.pass cannot be read."; return; }
+	if (!strncmp(b, SEALED, strlen(SEALED))) {
+		vst = seal_read(b, &seal) ? READY : BROKEN;
+		vwhy = "gwinfo.pass is damaged. Put it back from a copy, or write a new password into it.";
+		return;
+	}
+	int l = strcspn(b, "\r\n");
+	vst = BROKEN;
+	vwhy = "The password in gwinfo.pass has to be 8 to 126 characters long.";
+	if (l >= 8 && l <= 126 && n < 200) {
+		if (!unlocked && rnd(dk, 32)) vwhy = "There is no source of random numbers.";
+		else {
+			const char *r = seal_make(b, l);
+			if (r) { vwhy = r; if (!unlocked) crypto_wipe(dk, 32); }
+			else if (new_sess()) exit(1);
+			else if (!unlocked) { unlocked = 1; dev_load(); }
+		}
+	}
+	crypto_wipe(b, sizeof b);
+}
+static const char *check(const char *pw, int n) { /* opens the data key; returns the problem or 0 */
+	u8 key[32], t[32];
+	const char *r = kdf(pw, n, &seal, key);
+	if (r) return r;
+	int ok = seal_open(&seal, key, t);
+	crypto_wipe(key, 32);
+	if (!ok) return "Wrong password.";
+	if (!unlocked || crypto_verify32(t, dk)) { lock(); memcpy(dk, t, 32); unlocked = 1; dev_load(); }
+	crypto_wipe(t, 32);
+	return 0;
+}
+static int bench(void) { /* how long does a login take here? */
+	static const int k[][2] = {{2048, 3}, {4096, 1}, {4096, 3}, {8192, 1}, {8192, 3}};
+	for (int i = 0; i < 5; i++) {
+		struct Seal e = {k[i][0], k[i][1], {0}};
+		u8 key[32];
+		long t = ms_now();
+		const char *r = kdf("benchmark", 9, &e, key);
+		printf("%d MB, %d passes: ", k[i][0] / 1024, k[i][1]);
+		if (r) puts(r); else printf("%ld ms%s\n", ms_now() - t, k[i][0] == KB && k[i][1] == ROUNDS ? "  (used now)" : "");
+		fflush(stdout);
+	}
+	return 0;
+}
+
 /* ---------- internal message hub: the stock programs answer here ---------- */
 enum { ME = 1 << 20, RULES = 16, APP = 32 }; /* addresses in miio_agent; ours is unused by the firmware. zigbee_gw (4) sends its replies to the cloud client, not to us */
 static char ans[8192];
 static const char *mierr;
-static long ms_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000 + t.tv_nsec / 1000000; }
 
 static int hub(int to, const char *method, const char *params) { /* the JSON reply is in ans; 0: result, 1: error reply, -1: none */
 	static u32 seq;
@@ -882,7 +1024,7 @@ static void api_walk(void) {
 }
 
 /* ---------- Wi-Fi devices: lamps and plugs, controlled over their local miIO protocol ---------- */
-#define DEVS "/data/worgen-migatewaytools/gwinfo.devices"
+#define DEVS OWNDIR "/gwinfo.devices"
 static int MIPORT = 54321;
 static const u8 HELLO[32] = {0x21,0x31,0,0x20,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255}; /* miIO greeting, answered without the token */
 enum { ON, BR, CT, RGB, MODE, WATT, FAULT, NP };
@@ -891,37 +1033,116 @@ static const struct { const char *m; int plug, ct0, ct1; u8 pr[NP][2]; } MD[] = 
 	{"yeelink.light.color5", 0, 1700, 6500, {{2,1},{2,2},{2,3},{2,4},{2,5}}},
 	{"yeelink.light.ceiling22", 0, 2600, 6100, {{2,1},{2,2},{2,3},{0,0},{2,4}}},
 	{"cuco.plug.v2eur", 1, 0, 0, {{2,1},{0,0},{0,0},{0,0},{0,0},{11,2},{2,3}}}};
-#define ND 32
+enum { ND = 128, LISTMAX = 65536, BAKS = 5 }; /* most devices, most bytes of a list, backups kept */
 static struct Dev { char name[64], id[24], model[40]; struct in_addr ip; u8 tk[16]; int has, md, via; long dead; const char *why; } dv[ND]; /* via: 0 unknown, 1 numbered properties, 2 older Yeelight commands */
-static int ndv;
+static int ndv, dbad; /* dbad: there is a list but it cannot be opened */
 
-static void dev_load(void) { /* "NAME: … ID: … IP: … TOKEN: … MODEL: …" lines; anything else is ignored, keys are not kept */
-	char *b = malloc(16384);
-	if (b && rd(DEVS, b, 16384) > 0) for (char *l = b, *e; *l; l = e) {
-		e = l + strcspn(l, "\n");
+static int word(const char *v, size_t max) { size_t n = strlen(v); return n && n < max && strspn(v, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-") == n; }
+static void dev_model(struct Dev *d) {
+	d->md = -1;
+	for (int i = 0; i < (int)(sizeof MD / sizeof *MD); i++) if (!strcmp(d->model, MD[i].m)) d->md = i;
+	if (!strncmp(d->model, "lumi.gateway.", 13)) { d->has = 0; memset(d->tk, 0, 16); } /* the gateway's own token is not needed */
+}
+/* "NAME: … ID: … IP: … TOKEN: … MODEL: …" lines, as Xiaomi Cloud Tokens Extractor writes them. Anything else is ignored, Bluetooth keys and tokens too.
+ * Returns the number of devices or -1 if there are more than ND; bad: blocks without a usable ID. Changes b. */
+static int dev_parse(char *b, struct Dev *l, int *bad) {
+	int n = 0, in = 0;
+	*bad = 0;
+	for (char *e; ; b = e) {
+		int last = !*b;
+		e = b + strcspn(b, "\n");
 		if (*e) *e++ = 0;
-		l += strspn(l, " \t");
-		char *v = strchr(l, ':');
-		if (!v) continue;
-		*v++ = 0;
-		v += strspn(v, " \t");
-		for (int n = strlen(v); n && isspace((u8)v[n - 1]);) v[--n] = 0;
-		if (!strcmp(l, "NAME")) { if (ndv == ND) break; snprintf(dv[ndv].name, sizeof dv[0].name, "%s", v); dv[ndv++].md = -1; continue; }
-		if (!ndv) continue;
-		struct Dev *d = &dv[ndv - 1];
-		if (!strcmp(l, "ID")) snprintf(d->id, sizeof d->id, "%s", v);
-		else if (!strcmp(l, "IP")) inet_aton(v, &d->ip);
-		else if (!strcmp(l, "MODEL")) {
-			snprintf(d->model, sizeof d->model, "%s", v);
-			for (int i = 0; i < (int)(sizeof MD / sizeof *MD); i++) if (!strcmp(v, MD[i].m)) d->md = i;
-		} else if (!strcmp(l, "TOKEN") && strlen(v) == 32 && strspn(v, "0123456789abcdefABCDEF") == 32) {
+		b += strspn(b, " \t");
+		char *v = strchr(b, ':');
+		if (v) {
+			*v++ = 0;
+			v += strspn(v, " \t");
+			for (int k = strlen(v); k && isspace((u8)v[k - 1]);) v[--k] = 0;
+		}
+		if (last || (v && !strcmp(b, "NAME"))) {
+			if (in) { if (*l[n].id) { dev_model(&l[n]); n++; } else { crypto_wipe(&l[n], sizeof *l); ++*bad; } }
+			if (last) return n;
+			if (n == ND) return -1;
+			in = 1;
+			memset(&l[n], 0, sizeof *l);
+			int k = snprintf(l[n].name, sizeof l[n].name, "%s", v);
+			if (k >= (int)sizeof l[n].name) { /* do not cut a letter in half */
+				k = sizeof l[n].name - 1;
+				if ((v[k] & 0xC0) == 0x80) { while (k && (v[k] & 0xC0) == 0x80) k--; l[n].name[k] = 0; }
+			}
+			continue;
+		}
+		if (!in || !v) continue;
+		struct Dev *d = &l[n];
+		if (!strcmp(b, "ID")) { if (word(v, sizeof d->id)) strcpy(d->id, v); }
+		else if (!strcmp(b, "IP")) { if (!inet_aton(v, &d->ip)) d->ip.s_addr = 0; }
+		else if (!strcmp(b, "MODEL")) { if (word(v, sizeof d->model)) strcpy(d->model, v); }
+		else if (!strcmp(b, "TOKEN") && strlen(v) == 32 && strspn(v, "0123456789abcdefABCDEF") == 32) {
 			for (int i = 0; i < 16; i++) { unsigned x; sscanf(v + 2 * i, "%2x", &x); d->tk[i] = x; }
 			d->has = 1;
 		}
 	}
-	if (b) memset(b, 0, 16384);
-	free(b);
 }
+#define MAGIC "GWLIST1\n" /* then nonce 24, mac 16, the encrypted list */
+enum { GONE = -1, SHUT = -2, PLAIN = -3 };
+static int dev_read(const char *p, struct Dev *l) { /* number of devices, or GONE, SHUT (another key, or damaged), PLAIN (then ndv is set by dev_load) */
+	char *b = malloc(LISTMAX + 1);
+	int n = b ? rd(p, b, LISTMAX + 1) : -1, r = n < 0 ? (b && errno == ENOENT ? GONE : SHUT) : SHUT, bad;
+	if (n >= 48 && !memcmp(b, MAGIC, 8)) {
+		u8 *u = (u8 *)b;
+		if (!crypto_aead_unlock(u + 48, u + 32, dk, u + 8, u, 8, u + 48, n - 48)) r = dev_parse(b + 48, l, &bad);
+		if (r == -1) r = SHUT;
+	} else if (n > 0) r = PLAIN;
+	if (b) crypto_wipe(b, LISTMAX + 1);
+	free(b);
+	return r;
+}
+static void bak(char *f, int i) { snprintf(f, 256, "%s" DEVS ".bak%d", ROOT, i); }
+static const char *dev_save(const struct Dev *l, int n, int keep) { /* encrypts and stores a list, then uses it; keep: the old one becomes a backup. Returns the problem or 0 */
+	int max = 48 + ND * 256, k = 48;
+	char *b = malloc(max), f[256], t[256], h[33];
+	const char *r = "The device list cannot be written. Nothing has changed.";
+	u8 *u = (u8 *)b;
+	if (!b) return r;
+	memcpy(b, MAGIC, 8);
+	for (int i = 0; i < n; i++) {
+		k += snprintf(b + k, max - k, "NAME: %s\nID: %s\n", l[i].name, l[i].id);
+		if (l[i].ip.s_addr) k += snprintf(b + k, max - k, "IP: %s\n", inet_ntoa(l[i].ip));
+		if (*l[i].model) k += snprintf(b + k, max - k, "MODEL: %s\n", l[i].model);
+		for (int j = 0; j < 16; j++) snprintf(h + 2 * j, 3, "%02x", l[i].tk[j]);
+		if (l[i].has) k += snprintf(b + k, max - k, "TOKEN: %s\n", h);
+	}
+	if (!rnd(b + 8, 24)) {
+		crypto_aead_lock(u + 48, u + 32, dk, u + 8, u, 8, u + 48, k - 48);
+		if (stage(DEVS, b, k)) {
+			int ok = 1;
+			snprintf(f, sizeof f, "%s" DEVS, ROOT);
+			if (keep && !access(f, F_OK)) { /* the old file gets a second name, so it is never missing */
+				for (int i = BAKS; i > 1; i--) { char q[256]; bak(t, i); bak(q, i - 1); rename(q, t); }
+				bak(t, 1);
+				ok = !link(f, t);
+				if (!ok) { snprintf(t, sizeof t, "%s" DEVS ".new", ROOT); unlink(t); r = "The backup cannot be made. The device list has not changed."; }
+			}
+			if (ok && commit(DEVS)) { if (l != dv) memcpy(dv, l, n * sizeof *l); if (n < ndv) crypto_wipe(dv + n, (ndv - n) * sizeof *dv); ndv = n; dbad = 0; r = 0; }
+		}
+	}
+	crypto_wipe(b, max); crypto_wipe(h, sizeof h);
+	free(b);
+	return r;
+}
+static void dev_load(void) {
+	int n = dev_read(DEVS, dv), bad;
+	dbad = 0;
+	ndv = n > 0 ? n : 0;
+	if (n == SHUT) dbad = 1;
+	if (n != PLAIN) return;
+	char *b = malloc(LISTMAX + 1); /* from an older version or written by hand: encrypt it now, without leaving a readable copy */
+	if (b && rd(DEVS, b, LISTMAX + 1) > 0) n = dev_parse(b, dv, &bad);
+	if (b) crypto_wipe(b, LISTMAX + 1);
+	free(b);
+	if (n <= 0) dbad = 1; else { ndv = n; dev_save(dv, n, 0); }
+}
+static void lock(void) { crypto_wipe(dk, 32); crypto_wipe(dv, sizeof dv); ndv = unlocked = dbad = 0; }
 static u32 be32(const u8 *p) { return (u32)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3]; }
 static int is_dev(const struct Dev *d, const u8 *h) { return (be32(h + 8) == (u32)strtoull(d->id, 0, 10)); }
 static int dev_find(const struct Dev *want) { /* addresses change: a greeting to the whole network, every device answers with its ID */
@@ -1077,7 +1298,7 @@ static int dev_get(struct Dev *d, int *v, int *have) { /* 0: got at least the on
 static void api_devs(void) { /* the token never goes out */
 	P("[");
 	for (int i = 0; i < ndv; i++) {
-		P("%s{\"i\":%d,\"name\":", i ? "," : "", i); J(dv[i].name); P(",\"id\":"); J(dv[i].id); P(",\"model\":"); J(dv[i].model);
+		P("%s{\"i\":%d,\"name\":", i ? "," : "", i); J(dv[i].name); P(",\"id\":"); J(dv[i].id); P(",\"model\":"); J(dv[i].model); P(",\"tok\":%d,\"ip\":", dv[i].has); J(dv[i].ip.s_addr ? inet_ntoa(dv[i].ip) : "");
 		int m = dv[i].has ? dv[i].md : -1;
 		if (m >= 0) P(",\"plug\":%d,\"ct\":[%d,%d],\"rgb\":%d", MD[m].plug, MD[m].ct0, MD[m].ct1, MD[m].pr[RGB][0] != 0);
 		P("}");
@@ -1125,8 +1346,28 @@ static void do_dev(int i, int k, int v) { /* only the listed properties of the l
 /* ---------- Bluetooth readings ----------
  * silabs_ncp_bt sends each decrypted reading through miio_agent to miio_client, over TCP on the loopback interface.
  * We only listen to that traffic; no stock program is touched. Everything but the readings is dropped at once. */
-static int CLOUDPORT = 54322, bl = -1;
+static int CLOUDPORT = 54322, bl = -1, btnew;
 static struct Bt { char did[24]; long t; int v[3]; long at[3]; } bt[16]; /* temperature x 10, humidity x 10, battery %; at: when, 0 = never */
+#define BTFILE "/tmp/gwinfo.bt" /* in memory, so it is gone after a reboot and costs no flash */
+static void bt_keep(void) {
+	char f[256], t[256];
+	snprintf(f, sizeof f, "%s" BTFILE, ROOT);
+	snprintf(t, sizeof t, "%s" BTFILE ".new", ROOT);
+	btnew = 0;
+	unlink(t);
+	int o = open(t, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600), ok = o >= 0 && write(o, bt, sizeof bt) == sizeof bt;
+	if (o >= 0) close(o);
+	if (!ok || rename(t, f)) unlink(t);
+}
+static void bt_back(void) {
+	char b[sizeof bt + 1];
+	if (rd(BTFILE, b, sizeof b) != sizeof bt) return;
+	memcpy(bt, b, sizeof bt);
+	for (int i = 0; i < (int)(sizeof bt / sizeof *bt); i++) {
+		int ok = memchr(bt[i].did, 0, sizeof bt[i].did) && !strncmp(bt[i].did, "blt.", 4) && bt[i].t > 0 && bt[i].t <= now() + 60;
+		if (!ok) memset(&bt[i], 0, sizeof bt[i]);
+	}
+}
 static void bt_open(void) {
 	struct sock_filter f[] = { /* TCP to the port of miio_client, not a fragment */
 		BPF_STMT(BPF_LD | BPF_B | BPF_ABS, 9), BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 6, 0, 6),
@@ -1154,6 +1395,7 @@ static void bt_set(const char *d, int dn, int k, int v) {
 found:
 	bt[s].v[k] = v;
 	bt[s].t = bt[s].at[k] = now();
+	btnew = 1;
 }
 static int tenths(double f) { return f > -1000 && f < 1000 ? (int)(f * 10 + (f < 0 ? -.5 : .5)) : 99999; }
 static void bt_event(const char *d, int dn, int eid, const char *x, int xn) { /* little-endian values */
@@ -1215,6 +1457,7 @@ static void bt_read(void) {
 		if (e) *e = s;
 	}
 	memset(b, 0, n); /* other messages may hold keys */
+	if (btnew) bt_keep();
 }
 static void api_bt(void) {
 	static const char *k[] = {"temp", "hum", "bat"};
@@ -1408,8 +1651,18 @@ static void act(const char *c, int v) {
 	} else P("{\"ok\":0,\"r\":\"unknown action\"}");
 }
 
-/* ---------- layout of the dashboard: the only file this program writes ---------- */
-#define LAYOUT "/data/worgen-migatewaytools/gwinfo.layout"
+/* ---------- layout of the dashboard ---------- */
+static int body(int fd, const char *r, const char *got, char *b, int max) { /* r: headers, got: what has arrived of the body so far. Returns its length or -1 */
+	const char *c = strcasestr(r, "\r\ncontent-length:");
+	int want = c ? atoi(c + 17) : 0, n = strlen(got), k;
+	if (want < 1 || want >= max || n > want) return -1;
+	memcpy(b, got, n);
+	for (long end = ms_now() + 8000; n < want && (k = wait_in(fd, b + n, want - n, end)) > 0;) n += k;
+	b[n] = 0;
+	return n == want && strlen(b) == (size_t)n ? n : -1;
+}
+static void done(const char *r) { P("{\"ok\":%d,\"r\":", !r); J(r ? r : ""); P("}"); }
+#define LAYOUT OWNDIR "/gwinfo.layout"
 enum { LAYMAX = 6000 };
 static int lay_ok(const char *b, int n) { /* a JSON object of plain names; it goes back to the browser as it is */
 	return n > 1 && n < LAYMAX && b[0] == '{' && b[n - 1] == '}' && (int)strspn(b, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.:-{}[]\",") == n;
@@ -1419,33 +1672,100 @@ static void api_layout(void) {
 	int n = rd(LAYOUT, b, sizeof b);
 	P("%s", lay_ok(b, n) ? b : "{}");
 }
-static void do_layout(int fd, const char *r, const char *body) { /* r: headers, body: what has arrived of it so far */
-	char b[LAYMAX + 1], old[LAYMAX + 1], f[256], t[256];
-	const char *c = strcasestr(r, "\r\ncontent-length:");
-	int want = c ? atoi(c + 17) : 0, n = strlen(body), k;
-	if (want < 2 || want >= LAYMAX || n > want) { P("{\"ok\":0,\"r\":\"wrong size\"}"); return; }
-	memcpy(b, body, n);
-	for (long end = ms_now() + 2000; n < want && (k = wait_in(fd, b + n, want - n, end)) > 0;) n += k;
-	b[n] = 0;
-	if (n != want || !lay_ok(b, n)) { P("{\"ok\":0,\"r\":\"not a layout\"}"); return; }
-	if (rd(LAYOUT, old, sizeof old) == n && !memcmp(old, b, n)) { P("{\"ok\":1,\"r\":\"\"}"); return; } /* spare the flash */
-	snprintf(f, sizeof f, "%s%s", ROOT, LAYOUT);
-	snprintf(t, sizeof t, "%s%s.new", ROOT, LAYOUT);
-	int o = open(t, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600), ok = o >= 0 && write(o, b, n) == n && !fsync(o);
-	if (o >= 0) close(o);
-	if (ok) ok = !rename(t, f); /* the old one stays until the new one is complete */
-	else if (o >= 0) unlink(t);
-	P("{\"ok\":%d,\"r\":\"%s\"}", ok, ok ? "" : "cannot write the file");
+static void do_layout(int fd, const char *r, const char *got) {
+	char b[LAYMAX + 1], old[LAYMAX + 1];
+	int n = body(fd, r, got, b, LAYMAX);
+	if (!lay_ok(b, n)) done("not a layout");
+	else if (rd(LAYOUT, old, sizeof old) == n && !memcmp(old, b, n)) done(0); /* spare the flash */
+	else done(stage(LAYOUT, b, n) && commit(LAYOUT) ? 0 : "cannot write the file");
+}
+
+/* ---------- settings: the device list and its backups ---------- */
+static int dev_same(const struct Dev *a, const struct Dev *b) { return !strcmp(a->name, b->name) && !strcmp(a->model, b->model) && a->ip.s_addr == b->ip.s_addr && a->has == b->has && !memcmp(a->tk, b->tk, 16); }
+static void do_devs(int fd, const char *r, const char *got, int store) { /* adds an uploaded list to the present one; without store it only tells what would happen */
+	char *b = malloc(LISTMAX);
+	struct Dev *in = calloc(ND, sizeof *in), *m = calloc(ND, sizeof *m);
+	u8 hit[ND] = {0};
+	int n = b && in && m ? body(fd, r, got, b, LISTMAX) : -1, bad = 0, nm = ndv, cnt[3] = {0};
+	const char *e = 0;
+	if (n < 0) e = "The file did not arrive in one piece, or it is larger than 64 kB.";
+	else if ((n = dev_parse(b, in, &bad)) < 0) e = "The file lists more than 128 devices.";
+	else if (!n) e = "There are no devices in this file. It has to be the text file saved by Xiaomi Cloud Tokens Extractor.";
+	if (!e) memcpy(m, dv, sizeof dv);
+	for (int i = 0; !e && i < n; i++) {
+		int k = 0;
+		while (k < nm && strcmp(m[k].id, in[i].id)) k++;
+		if (k == ND) { e = "Together with the present devices this is more than 128."; break; }
+		hit[k] = 1;
+		if (k == nm) { m[nm++] = in[i]; continue; }
+		struct Dev *d = &m[k]; /* the new list wins, but what it does not state stays */
+		if (*in[i].name) strcpy(d->name, in[i].name);
+		if (*in[i].model) strcpy(d->model, in[i].model);
+		if (in[i].has) { d->has = 1; memcpy(d->tk, in[i].tk, 16); }
+		if (in[i].ip.s_addr && !(d->via && !d->dead)) d->ip = in[i].ip; /* an address that works is better than the one in the file */
+		dev_model(d);
+	}
+	if (!e) {
+		for (int i = 0; i < nm; i++) if (hit[i]) {
+			int st = i >= ndv ? 0 : dev_same(&m[i], &dv[i]) ? 2 : 1;
+			hit[i] = 1 + st;
+			cnt[st]++;
+			if (st == 1) { m[i].via = 0; m[i].dead = 0; }
+		}
+		if (store && cnt[0] + cnt[1]) e = dev_save(m, nm, 1);
+	}
+	if (e) done(e);
+	else {
+		P("{\"ok\":1,\"new\":%d,\"upd\":%d,\"same\":%d,\"bad\":%d,\"list\":[", cnt[0], cnt[1], cnt[2], bad);
+		for (int i = 0, c = 0; i < nm; i++) if (hit[i]) { P("%s{\"st\":%d,\"name\":", c++ ? "," : "", hit[i] - 1); J(m[i].name); P(",\"model\":"); J(m[i].model); P(",\"tok\":%d,\"ctl\":%d}", m[i].has, m[i].has && m[i].md >= 0); }
+		P("]}");
+	}
+	if (b) crypto_wipe(b, LISTMAX);
+	if (in) crypto_wipe(in, ND * sizeof *in);
+	if (m) crypto_wipe(m, ND * sizeof *m);
+	free(b); free(in); free(m);
+}
+static void do_devdel(int i) {
+	struct Dev *m = calloc(ND, sizeof *m);
+	if (!m || i < 0 || i >= ndv) { free(m); done("unknown device"); return; }
+	memcpy(m, dv, i * sizeof *m);
+	memcpy(m + i, dv + i + 1, (ndv - i - 1) * sizeof *m);
+	done(dev_save(m, ndv - 1, 1));
+	crypto_wipe(m, ND * sizeof *m);
+	free(m);
+}
+static long bak_time(int i) { char f[256]; struct stat s; bak(f, i); return stat(f, &s) ? 0 : (long)s.st_mtime; }
+static void api_baks(void) {
+	struct Dev *m = calloc(ND, sizeof *m);
+	int c = 0;
+	P("{\"bad\":%d,\"b\":[", dbad);
+	for (int i = 1; m && i <= BAKS; i++) {
+		long t = bak_time(i);
+		char p[64];
+		snprintf(p, sizeof p, DEVS ".bak%d", i);
+		if (t) P("%s{\"i\":%d,\"t\":%ld,\"n\":%d}", c++ ? "," : "", i, t, dev_read(p, m)); /* n < 0: cannot be opened */
+	}
+	P("]}");
+	if (m) crypto_wipe(m, ND * sizeof *m);
+	free(m);
+}
+static void do_restore(int i, int t) { /* t: its time, in case the backups have moved on since the page was loaded */
+	struct Dev *m = calloc(ND, sizeof *m);
+	char p[64];
+	int n = SHUT;
+	snprintf(p, sizeof p, DEVS ".bak%d", i);
+	if (!m || i < 1 || i > BAKS || bak_time(i) != t) done("The backups have changed in the meantime. Look at the list again.");
+	else if ((n = dev_read(p, m)) < 0) done("This backup cannot be opened. It is damaged or was made with another key.");
+	else done(dev_save(m, n, 1));
+	if (m) crypto_wipe(m, ND * sizeof *m);
+	free(m);
 }
 
 /* ---------- login ---------- */
-#define PASS "/data/worgen-migatewaytools/gwinfo.pass"
-static char pass[128], sess[33]; /* the password is read from the file at startup; the session key lives in memory only */
+static char sess[33]; /* the session key lives in memory only */
 static int new_sess(void) {
 	u8 b[16];
-	int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC), r = fd >= 0 ? read(fd, b, 16) : -1;
-	if (fd >= 0) close(fd);
-	if (r != 16) return -1;
+	if (rnd(b, 16)) return -1;
 	for (int i = 0; i < 16; i++) snprintf(sess + 2 * i, 3, "%02x", b[i]);
 	return 0;
 }
@@ -1463,23 +1783,51 @@ static int logged(const char *r) {
 		if ((*c == ' ' || *c == ';' || *c == ':') && !strncmp(c + 1, "gw=", 3) && same(c + 4, strcspn(c + 4, "; \r"), sess)) return 1;
 	return 0;
 }
-static int login(const char *r) { /* X-Pw: the password, %XX-encoded */
-	static long bad;
-	long w = now() - bad;
-	if (!*pass) { P("{\"ok\":0,\"r\":\"No usable password. Put at least 8 characters into " PASS " and restart the program.\"}"); return 0; }
-	if (w >= 0 && w < 2) { P("{\"ok\":0,\"r\":\"Wait two seconds and try again.\"}"); return 0; }
-	char d[sizeof pass];
-	size_t n = 0;
-	const char *p = strcasestr(r, "\r\nx-pw:");
-	if (p) for (p += 7, p += strspn(p, " "); *p && *p != '\r' && n < sizeof d; p++) {
+enum { PWMAX = 126 };
+static int pw_of(const char *r, const char *h, char *d) { /* a password from a header, %XX-encoded; its length or -1 */
+	int n = 0;
+	const char *p = strcasestr(r, h);
+	if (!p) return -1;
+	for (p += strlen(h), p += strspn(p, " "); *p && *p != '\r'; p++) {
 		unsigned x;
+		if (n == PWMAX) return -1;
 		if (*p == '%' && isxdigit((u8)p[1]) && isxdigit((u8)p[2]) && sscanf(p + 1, "%2x", &x) == 1) { d[n++] = x; p += 2; }
 		else d[n++] = *p;
 	}
-	if (same(d, n, pass)) { P("{\"ok\":1,\"r\":\"\"}"); return 1; }
-	bad = now();
-	P("{\"ok\":0,\"r\":\"Wrong password.\"}");
-	return 0;
+	return n;
+}
+static int strong(const char *d, int n) { int k = 0; for (int i = 0; i < n; i++) k += (d[i] & 0xC0) != 0x80; return k >= 10; }
+static int login(const char *r, int what) { /* 0: log in, 1: first password, 2: change it. Returns 1 if this browser may stay */
+	static long bad;
+	char a[PWMAX], b[PWMAX];
+	long w = now() - bad;
+	int n, m = 0;
+	const char *e = 0;
+	if (bad && w >= 0 && w < 2) { done("Wait two seconds and try again."); return 0; }
+	vault();
+	n = pw_of(r, "\r\nx-pw:", a);
+	if (vst == BROKEN) e = vwhy;
+	else if (what == 1) {
+		if (vst != FRESH) e = "There is a password already. Log in with it.";
+		else if (n < 0 || !strong(a, n)) e = "The password has to be at least 10 characters long.";
+		else {
+			if (!unlocked && rnd(dk, 32)) e = "There is no source of random numbers.";
+			else if (!(e = seal_make(a, n))) { if (!unlocked) { unlocked = 1; dev_load(); } }
+			else if (!unlocked) crypto_wipe(dk, 32);
+		}
+	} else if (vst == FRESH) e = "There is no password yet. Reload the page to choose one.";
+	else if (what == 2 && ((m = pw_of(r, "\r\nx-new:", b)) < 0 || !strong(b, m))) e = "The new password has to be at least 10 characters long.";
+	else if (n < 0) e = "Wrong password.";
+	else if (!(e = check(a, n)) && what == 2) e = seal_make(b, m);
+	if (e && !strcmp(e, "Wrong password.")) bad = now();
+	if (!e && what && new_sess()) exit(1); /* a new password logs out every other browser */
+	crypto_wipe(a, sizeof a); crypto_wipe(b, sizeof b);
+	done(e);
+	return !e;
+}
+static void api_state(void) { /* the only thing told without a login */
+	if (vst != READY) vault();
+	P("{\"new\":%d,\"r\":", vst == FRESH); J(vst == BROKEN ? vwhy : ""); P("}");
 }
 
 /* ---------- HTTP ---------- */
@@ -1494,6 +1842,12 @@ static int qint(const char *u, const char *k) {
 	size_t n = strlen(k);
 	for (; p && *p; p = strchr(p + 1, '&')) if (!strncmp(p + 1, k, n) && p[1 + n] == '=' && isdigit((u8)p[2 + n])) return atoi(p + 2 + n);
 	return -1;
+}
+static int qis(const char *u, const char *k, const char *v) { /* is parameter k missing or equal to v? */
+	const char *p = strchr(u, '?');
+	size_t n = strlen(k), l = strlen(v);
+	for (; p && *p; p = strchr(p + 1, '&')) if (!strncmp(p + 1, k, n) && p[1 + n] == '=') return strcspn(p + 2 + n, "&") == l && !strncmp(p + 2 + n, v, l);
+	return 1;
 }
 static void serve(int fd, char *r) {
 	char me[8], u[128];
@@ -1527,16 +1881,23 @@ static void serve(int fd, char *r) {
 	char ck[120] = "";
 	if (post) {
 		if (!strcasestr(r, "\r\nx-gw: 1\r\n")) { reply(fd, "403 Forbidden", "text/plain", "", "", 0); return; } /* cannot be called from another site */
-		if (!strcmp(path, "/do/login")) {
-			if (login(r)) snprintf(ck, sizeof ck, "Set-Cookie: gw=%s; Path=/; Max-Age=2592000; HttpOnly; SameSite=Strict\r\n", sess);
+		int what = !strcmp(path, "/do/login") ? 0 : !strcmp(path, "/do/setup") ? 1 : !strcmp(path, "/do/pass") && logged(r) ? 2 : -1;
+		if (what >= 0) {
+			if (login(r, what)) snprintf(ck, sizeof ck, "Set-Cookie: gw=%s; Path=/; Max-Age=2592000; HttpOnly; SameSite=Strict\r\n", sess);
 			reply(fd, "200 OK", "application/json; charset=utf-8", ck, out, on);
 			return;
 		}
 	}
+	if (!post && !strcmp(path, "/a/state")) { api_state(); reply(fd, "200 OK", "application/json; charset=utf-8", "", out, on); return; }
 	if (!logged(r)) { reply(fd, "401 Unauthorized", "text/plain", "", "", 0); return; } /* everything below requires login */
+	int mine = v < 0 || v >= ndv || qis(u, "d", dv[v].id); /* the list may have changed since the page was loaded */
 	if (post) {
-		if (!strcmp(path, "/do/logout")) { if (new_sess()) exit(1); P("{\"ok\":1,\"r\":\"\"}"); } /* logs out every browser */
+		if (!strcmp(path, "/do/logout")) { if (new_sess()) exit(1); lock(); P("{\"ok\":1,\"r\":\"\"}"); } /* logs out every browser and forgets the tokens */
 		else if (!strcmp(path, "/do/layout")) do_layout(fd, r, end + 4);
+		else if (!strcmp(path, "/do/devs")) do_devs(fd, r, end + 4, v == 1);
+		else if (!strcmp(path, "/do/restore")) do_restore(v, qint(u, "t"));
+		else if (!mine) done("The device list has changed. Reload the page.");
+		else if (!strcmp(path, "/do/devdel")) do_devdel(v);
 		else if (!strcmp(path, "/do/dev")) do_dev(v, qint(u, "p"), qint(u, "x"));
 		else if (!strncmp(path, "/do/", 4)) { act(path + 4, v); boot = !strcmp(path, "/do/reboot") && v == 1; }
 	} else if (!strcmp(path, "/a/live")) api_live(v);
@@ -1548,7 +1909,8 @@ static void serve(int fd, char *r) {
 	else if (!strcmp(path, "/a/layout")) api_layout();
 	else if (!strcmp(path, "/a/bt")) api_bt();
 	else if (!strcmp(path, "/a/devs")) api_devs();
-	else if (!strcmp(path, "/a/dev")) api_dev(v, qint(u, "f") == 1);
+	else if (!strcmp(path, "/a/baks")) api_baks();
+	else if (!strcmp(path, "/a/dev") && mine) api_dev(v, qint(u, "f") == 1);
 	else if (!strcmp(path, "/a/ctl")) api_ctl();
 	else if (!strcmp(path, "/a/hw")) api_hw();
 	else if (!strcmp(path, "/a/walk")) api_walk();
@@ -1567,13 +1929,14 @@ static void serve(int fd, char *r) {
 }
 
 #define NC 6
-static struct { int fd, n; long t; char b[2048]; } cl[NC];
+static struct { int fd, n; long t; char b[4096]; } cl[NC];
 
 int main(int ac, char **av) {
 	int port = 8090, o;
-	static const struct option lo[] = {{"version", no_argument, 0, 'v'}, {0}};
+	static const struct option lo[] = {{"version", no_argument, 0, 'v'}, {"bench", no_argument, 0, 'b'}, {0}};
 	while ((o = getopt_long(ac, av, "p:r:i:q:m:c:v", lo, 0)) != -1) {
 		if (o == 'v') { puts("gwinfo " VERSION); return 0; }
+		if (o == 'b') return bench();
 		if (o == 'p') port = atoi(optarg);
 		else if (o == 'r') ROOT = optarg;
 		else if (o == 'i') IFACE = optarg;
@@ -1584,10 +1947,9 @@ int main(int ac, char **av) {
 	}
 	signal(SIGPIPE, SIG_IGN);
 	if (new_sess()) { perror("urandom"); return 1; }
-	int pn = rd(PASS, pass, sizeof pass);
-	pass[strcspn(pass, "\r\n")] = 0;
-	if (pn >= (int)sizeof pass - 1 || strlen(pass) < 8) *pass = 0; /* missing, too short or too long: nobody can log in */
-	dev_load();
+	vault();
+	if (vst == BROKEN) fprintf(stderr, "gwinfo: %s\n", vwhy);
+	bt_back();
 	bt_open();
 	int s = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0), one = 1;
 	setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
@@ -1614,7 +1976,7 @@ int main(int ac, char **av) {
 				if (r <= 0) end = r == 0 || errno != EAGAIN;
 				else {
 					cl[i].n += r; cl[i].b[cl[i].n] = 0;
-					if (strstr(cl[i].b, "\r\n\r\n")) { serve(cl[i].fd, cl[i].b); end = 1; }
+					if (strstr(cl[i].b, "\r\n\r\n")) { serve(cl[i].fd, cl[i].b); crypto_wipe(cl[i].b, sizeof cl[i].b); end = 1; }
 					else if (cl[i].n >= (int)sizeof cl[i].b - 1) end = 1;
 				}
 			}

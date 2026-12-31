@@ -8,8 +8,8 @@ Only `/data` survives a reboot. The root file system is read-only, and `/tmp` is
 | Path | Content |
 |---|---|
 | `/data/bin/gwinfo` | the program; `/data/bin` is the modified firmware's own folder for extra programs and is already in the telnet `PATH` |
-| `/data/worgen-migatewaytools/gwinfo.pass` | the password |
-| `/data/worgen-migatewaytools/gwinfo.devices` | optional: names and tokens of lamps and plugs |
+| `/data/worgen-migatewaytools/gwinfo.pass` | the encryption key, locked with your password; the password itself is not in it |
+| `/data/worgen-migatewaytools/gwinfo.devices` | names and tokens of your devices, encrypted; `.bak1` to `.bak5` are the backups, `.bak1` is the newest |
 | `/data/worgen-migatewaytools/gwinfo.layout` | written by the program when you change the dashboard; delete it to get the original layout back |
 | `/data/run.sh` | started by the firmware at the end of every boot, if it is executable |
 
@@ -46,18 +46,19 @@ mv /data/bin/gwinfo.new /data/bin/gwinfo
 ```
 Stop the web server on the computer with Ctrl+C.
 
-## 3. Set the password
-At least 8 characters, and not one you use elsewhere. It cannot contain a `'` character when entered this way:
+## 3. Start it
+`/data/bin/gwinfo --version` prints the version. The page shows it at the top as well.
 ```sh
-mkdir -p /data/worgen-migatewaytools
-chmod 700 /data/worgen-migatewaytools
-echo 'YOUR_PASSWORD' > /data/worgen-migatewaytools/gwinfo.pass
-chmod 600 /data/worgen-migatewaytools/gwinfo.pass
+nohup /data/bin/gwinfo > /dev/null 2>&1 &
 ```
-The program reads the password at startup, so restart it after every change. Without this file nobody can log in.
+Started this way it runs until the next reboot. Use it like this for a few days before going on: if something is wrong, a reboot gets rid of it.
 
-### Optional: lamps and plugs
-Supported so far: `yeelink.light.color5`, `yeelink.light.ceiling22`, `cuco.plug.v2eur`. Write one block per device into `/data/worgen-migatewaytools/gwinfo.devices`; the output of Xiaomi Cloud Tokens Extractor can be used as it is:
+## 4. Choose a password and upload your devices
+1. Open `http://GATEWAY_IP:8090`. Use the IP address: the page refuses host names.
+2. **Choose a password right away**, at least 10 characters and not one you use elsewhere. Until then, whoever opens the page first can choose it.
+3. Optional, for lamps and plugs: on the **Settings** page upload the text file saved by [Xiaomi Cloud Tokens Extractor](https://github.com/PiotrMachowski/Xiaomi-cloud-tokens-extractor). You see what changes before anything is saved. Keep that file in a safe place, or delete it: it holds your tokens in plain text.
+
+Supported so far: `yeelink.light.color5`, `yeelink.light.ceiling22`, `cuco.plug.v2eur`. Buttons and thermometers take their names from the list. The IP address may be out of date, the program finds the device by its ID. The file is text like this, one block per device:
 ```
 NAME: Bedroom lamp
 ID: 123456789
@@ -65,20 +66,17 @@ IP: 192.168.1.50
 TOKEN: 32 hexadecimal digits
 MODEL: yeelink.light.color5
 ```
-The IP address may be out of date, the program finds the device by its ID. A block with only `NAME` and `ID` gives a name to a button or thermometer. Then:
-```sh
-chmod 600 /data/worgen-migatewaytools/gwinfo.devices
-```
-Anyone on your home network can log in to the gateway with telnet and read this file. The program reads it at startup, so restart it after every change.
+A device that is already in the list is updated, a new one is added, the others stay.
 
-## 4. Try it
-`/data/bin/gwinfo --version` prints the version. The page shows it at the top as well.
-```sh
-nohup /data/bin/gwinfo > /dev/null 2>&1 &
-```
-Open `http://GATEWAY_IP:8090`. Use the IP address: the page refuses host names.
+### What the encryption is good for
+The device list and its backups can only be read with your password, so a copied file or a stolen backup is useless. It does not protect against someone who is on your home network while the program is running: telnet needs no password there, and the page uses plain HTTP.
 
-Started this way it runs until the next reboot. Use it like this for a few days before going on: if something is wrong, a reboot gets rid of it.
+### Forgotten password
+Write a new one into the file, at least 8 characters, then log in with it. It is encrypted at once:
+```sh
+echo 'NEW_PASSWORD' > /data/worgen-migatewaytools/gwinfo.pass
+```
+The device list survives only if somebody has logged in since `gwinfo` was started and has not logged out. Otherwise upload it again; the old backups cannot be opened any more.
 
 ## 5. Start it at every boot
 This keeps an existing `run.sh` and does not add the line twice:
@@ -96,6 +94,8 @@ Check the output:
 `run.sh` needs the full path, because `/data/bin` is only in the `PATH` of telnet sessions. Nothing restarts the program if it stops; the stock `app_monitor.sh` only watches the stock programs.
 
 ## Updating
+**From 0.2.1 or earlier to 0.3.0:** the password and the device list are encrypted at the first start; the password stays the same. Earlier versions cannot read them afterwards. To go back, delete `gwinfo.pass` and `gwinfo.devices*` and write them again, so keep your token list.
+
 Versions before 2026-12-31 kept the password in `/data/gwinfo.pass`. Move it once, otherwise nobody can log in:
 ```sh
 mkdir -p /data/worgen-migatewaytools
@@ -107,7 +107,7 @@ Repeat step 2, then restart the program:
 killall gwinfo
 nohup /data/bin/gwinfo > /dev/null 2>&1 &
 ```
-The password and the automatic start stay as they are.
+The password, the devices and the automatic start stay as they are.
 
 ## Removing
 ```sh

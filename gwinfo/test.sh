@@ -7,8 +7,9 @@ T=../.tmp/test$MIPS; mkdir -p $T; R=$T/fakegw; P=1810${MIPS:-0}; MQ=1888${MIPS:-
 python3 ../tests/fake_gateway.py $R $MI $CP >$T/fakegw.log 2>&1 & A=$!
 mosquitto -p $MQ >/dev/null 2>&1 & B=$!
 sleep 1
-if [ -n "$MIPS" ]; then BIN="$(command -v qemu-mipsel-static || command -v qemu-mipsel) -cpu 24Kc ./gwinfo"; else gcc -g -fsanitize=address,undefined -w -o $T/gwinfo-native gwinfo.c || exit 1; BIN=$T/gwinfo-native; fi
-$BIN -p $P -r $R -i lo -q $MQ -m $MI -c $CP 2>$T/gwinfo.log & C=$!
+if [ -n "$MIPS" ]; then BIN="$(command -v qemu-mipsel-static || command -v qemu-mipsel) -cpu 24Kc ./gwinfo"; else gcc -g -fsanitize=address,undefined -w -o $T/gwinfo-native gwinfo.c monocypher.c || exit 1; BIN=$T/gwinfo-native; fi
+rm -f $R/data/worgen-migatewaytools/gwinfo.devices.* $R/tmp/gwinfo.bt; $BIN -p $P -r $R -i lo -q $MQ -m $MI -c $CP 2>$T/gwinfo.log & C=$!
+again() { kill $C; wait $C 2>/dev/null; $BIN -p $P -r $R -i lo -q $MQ -m $MI -c $CP 2>>$T/gwinfo.log & C=$!; for i in $(seq 50); do command curl -s -o /dev/null "http://127.0.0.1:$P/a/state" && break; sleep .1; done; }
 trap 'kill $A $B $C 2>/dev/null' EXIT
 sleep 2
 kill -0 $A && kill -0 $B && kill -0 $C || { echo "FAIL: not everything started, see $T/*.log"; exit 1; }
@@ -16,6 +17,17 @@ U=http://127.0.0.1:$P; bad=0
 ck() { [ "$2" = "$3" ] && echo "ok   $1" || { echo "FAIL $1: $2"; bad=1; }; } # name, got, expected
 st() { command curl -s -o /dev/null -w '%{http_code}' "$@"; }
 li() { command curl -s -D $T/hdr -X POST -H 'X-Gw: 1' -H "X-Pw: $1" "$U/do/login" | grep -o '"ok":[01]'; }
+W=$R/data/worgen-migatewaytools; PW='t%C3%A9st%20p%C3%A4ssword%3A%201%25'
+# is the password, a token or a name of the fake gateway readable in the stored files?
+plain() { python3 -c "
+import glob,hashlib
+s=['tést pässword','NAME:','TOKEN','yeelink','Camera']+[hashlib.md5(b'SECRET%d'%i).hexdigest() for i in range(1,300)]
+for f in glob.glob('$W/gwinfo.[pd]*'):
+  b=open(f,'rb').read().lower()
+  for x in s:
+    if x.encode().lower() in b or (len(x)==32 and bytes.fromhex(x) in b): print('READABLE',f,x[:8])"; }
+ck "old password and list encrypted at startup" "$(plain)$(head -c 9 $W/gwinfo.pass)$(head -c 7 $W/gwinfo.devices)$(stat -c %a $W/gwinfo.pass $W/gwinfo.devices | tr '\n' ' ')$(ls $W | grep -c 'new$\|bak')" '$gwinfo1$GWLIST1600 600 0'
+ck "state before login" "$(command curl -s "$U/a/state")" '{"new":0,"r":""}'
 V=$(sed -n 's/^#define VERSION "\([^"]*\)".*/\1/p' gwinfo.c)
 ck "version" "$($BIN --version) $($BIN -v)" "gwinfo $V gwinfo $V"
 ck "version is in the changelog" "$(grep -c "^## gwinfo $V " ../CHANGELOG.md)" 1
@@ -129,8 +141,70 @@ exec 7>/dev/tcp/127.0.0.1/$CP
 { E blt.3.2 4100 zz; E blt.3.2 4100 ff7f; E blt.3.2 4102; E blt.3.2 19457 0000c07f; E blt.3.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx 4106 5a; } >&7; sleep .2
 printf '{"id":3,"method":"properties_changed","params":[{"did":"blt.3.3","siid":3,"piid":1001,"value":-3.25,"tid":1},{"did":"blt.3.3","siid":3,"piid":1002,"value":51,"tid":1}]}' >&7; sleep .5; exec 7>&-
 ck "Bluetooth readings" "$(curl -s "$U/a/bt" | j "d['on'],[tuple(x.get(k) for k in ('did','temp','hum','bat')) for x in d['d']]")" "1 [('blt.3.0', -50, 543, 90), ('blt.3.1', 216, 450, 100), ('blt.3.3', -33, 510, None)]"
-curl -s -X POST -H 'X-Gw: 1' "$U/do/logout" >/dev/null; ck "blocked after logout" "$(st -H "Cookie: gw=$K" "$U/a/sys")" 401
-kill $C; wait $C 2>/dev/null; rm $R/data/worgen-migatewaytools/gwinfo.pass; $BIN -p $P -r $R -i lo -q $MQ -m $MI -c $CP 2>>$T/gwinfo.log & C=$!; sleep 1.5
-ck "no login without a password file" "$(li '')$(st "$U/a/sys")" '"ok":0401'
+# settings: upload, backups, password
+cat > $T/up.py <<'E'
+import sys, hashlib
+tok = lambda i: hashlib.md5(b"SECRET%d" % i).hexdigest()
+def b(n, i, ip, t, m, x=""): return f"   ---------\n   NAME:     {n}\n   ID:       {i}\n{x}   MAC:      AA:BB:CC:00:00:01\n   IP:       {ip}\n   TOKEN:    {t}\n   MODEL:    {m}\n"
+h = 'Devices found for server "de" @ home "1":\n'
+k = sys.argv[1]
+if k == "a": print(h + b("LED ágy", 201, "127.0.0.2", tok(201), "yeelink.light.color5") + b("LED fixed: token", 205, "127.0.0.6", tok(205), "yeelink.light.color5").replace("\n", "\r\n") + b("New one", 250, "127.0.0.77", tok(250), "yeelink.light.color5")
+  + b("My gateway", 111, "127.0.0.1", tok(251), "lumi.gateway.mgl03") + b("TH", "blt.3.77", "1.2.3.4", "00112233445566778899aabb", "miaomiaoce.sensor_ht.o2", "   BLE KEY:  " + tok(252) + "\n") + b("Bad", '1","x":"', "1.2.3.4", tok(253), "x"))
+if k == "many": print(h + "".join(b("D%d" % i, 1000 + i, "10.0.0.1", tok(i), "a.b.c") for i in range(int(sys.argv[2]))))
+if k == "long": print(h + b("é" * 60, 260, "127.0.0.78", tok(260), "a.b.c") + b("x" * 62 + "é", 261, "127.0.0.79", tok(261), "a.b.c"))
+E
+upl() { python3 $T/up.py $2 $3 | curl -s -m 25 -X POST -H 'X-Gw: 1' --data-binary @- "$U/do/devs?v=$1" >$T/up.json; j "${4:-[d[k] for k in ('ok','new','upd','same','bad')]}" <$T/up.json; }
+names() { curl -s "$U/a/devs" | j "len(d),[x['name'] for x in d if x['id'] in ('201','205','250')]"; }
+baks() { curl -s "$U/a/baks" | j "d['bad'],[x['n'] for x in d['b']]"; }
+m0=$(md5sum <$W/gwinfo.devices)
+ck "upload: preview" "$(upl 0 a) $(names) $(baks) $([ "$m0" = "$(md5sum <$W/gwinfo.devices)" ] && echo unchanged)" "[1, 3, 1, 1, 1] 8 ['LED ágy', 'LED new token'] 0 [] unchanged"
+ck "upload: preview without secrets" "$(python3 -c "
+import hashlib;s=open('$T/up.json').read();print(sum(hashlib.md5(b'SECRET%d'%i).hexdigest() in s for i in range(1,300)))")" 0
+ck "upload: saved" "$(upl 1 a) $(names) $(baks)" "[1, 3, 1, 1, 1] 11 ['LED ágy', 'LED fixed: token', 'New one'] 0 [8]"
+ck "upload: new token works at once" "$(dv 4)" "1 1 - - - - - 1"
+ck "the gateway's own token and Bluetooth keys are not kept" "$(curl -s "$U/a/devs" | j "[x['tok'] for x in d if x['id'] in ('111','blt.3.77')]")" "[0, 0]"
+ck "upload: the same again changes nothing" "$(upl 1 a) $(baks)" "[1, 0, 0, 5, 1] 0 [8]"
+ck "upload: wrong files refused" "$(for x in 'hello' '' "NAME: x" $'NAME: x\nID: a b'; do printf '%s' "$x" | curl -s -X POST -H 'X-Gw: 1' --data-binary @- "$U/do/devs?v=1" | j "d['ok']"; done | tr -d '\n')$(upl 1 many 129 "d['ok']")$(upl 1 many 120 "d['ok']") $(names)" "000000 11 ['LED ágy', 'LED fixed: token', 'New one']"
+ck "upload: long names" "$(upl 1 long) $(curl -s "$U/a/devs" | j "[(len(x['name']),x['name'][-1]) for x in d[-2:]]")" "[1, 2, 0, 0, 0] [(31, 'é'), (62, 'x')]"
+ck "upload: 128 devices" "$(upl 1 many 115) $(names)" "[1, 115, 0, 0, 0] 128 ['LED ágy', 'LED fixed: token', 'New one']"
+ck "stored files are not readable" "$(plain)$(ls $W | grep -c 'new$')" 0
+I=$(curl -s "$U/a/devs" | j "[x['i'] for x in d if x['id']=='250'][0]")
+ck "a page with an old list cannot reach the wrong device" "$(st -H "Cookie: gw=$K" "$U/a/dev?v=0&d=202")$(curl -s -X POST -H 'X-Gw: 1' "$U/do/devdel?v=$I&d=201" | j "d['ok']")$(curl -s -X POST -H 'X-Gw: 1' "$U/do/dev?v=0&d=202&p=0&x=1" | j "d['ok']")" 40400
+ck "remove a device" "$(curl -s -X POST -H 'X-Gw: 1' "$U/do/devdel?v=$I&d=250" | j "d['ok']") $(names) $(baks)" "1 127 ['LED ágy', 'LED fixed: token'] 0 [128, 13, 11, 8]"
+rs() { curl -s -X POST -H 'X-Gw: 1' "$U/do/restore?v=$1&t=$(curl -s "$U/a/baks" | j "[x['t'] for x in d['b'] if x['i']==$1][0]+$2")" | j "d['ok']"; }
+ck "backup restored" "$(rs 4 0) $(names) $(baks)" "1 8 ['LED ágy', 'LED new token'] 0 [127, 128, 13, 11, 8]"
+ck "only five backups" "$(rs 4 0) $(names) $(baks) $(ls $W | grep -c bak)" "1 11 ['LED ágy', 'LED fixed: token', 'New one'] 0 [8, 127, 128, 13, 11] 5"
+ck "a backup that has moved on is refused" "$(rs 1 1)" 0
+np() { command curl -s -m 30 -D $T/hdr -X POST -H 'X-Gw: 1' -H "Cookie: gw=$K" -H "X-Pw: $1" -H "X-New: $2" "$U/do/pass" | j "d['ok'],d['r']"; }
+key() { K=$(sed -n 's/^Set-Cookie: gw=\([0-9a-f]*\);.*/\1/p' $T/hdr); }
+N='new%20p%C3%A4ss%3A%25%2B1'
+ck "change password: too short, then wrong" "$(np "$PW" short) $(np wrong%20one long-enough-1)" "0 The new password has to be at least 10 characters long. 0 Wrong password."; sleep 2.2
+m0=$(md5sum <$W/gwinfo.devices); O=$K
+ck "change password" "$(np "$PW" "$N")" "1 "; key
+ck "this browser stays, the others are out" "$(st -H "Cookie: gw=$K" "$U/a/sys")$(st -H "Cookie: gw=$O" "$U/a/sys")" 200401
+ck "the list is not touched by it" "$([ "$m0" = "$(md5sum <$W/gwinfo.devices)" ] && echo same) $(names)" "same 11 ['LED ágy', 'LED fixed: token', 'New one']"
+again
+ck "old password refused after a restart" "$(li "$PW")" '"ok":0'; sleep 2.2
+ck "new password works after a restart" "$(li "$N")" '"ok":1'; key
+ck "list and backups from before can still be opened" "$(names) $(baks) $(dv 0)" "11 ['LED ágy', 'LED fixed: token', 'New one'] 0 [8, 127, 128, 13, 11] 1 0 35 2700 255 1 - 1"
+ck "last Bluetooth readings survive a restart" "$(curl -s "$U/a/bt" | j "[tuple(x.get(k) for k in ('did','temp','hum','bat')) for x in d['d']]")" "[('blt.3.0', -50, 543, 90), ('blt.3.1', 216, 450, 100), ('blt.3.3', -33, 510, None)]"
+curl -s -X POST -H 'X-Gw: 1' "$U/do/logout" >/dev/null; ck "blocked after logout" "$(st -H "Cookie: gw=$K" "$U/a/sys")$(st -X POST -H 'X-Gw: 1' "$U/do/devs?v=1")$(st -X POST -H 'X-Gw: 1' "$U/do/pass")$(st "$U/a/baks")" 401401401401
+ck "a first password cannot be set when there is one" "$(command curl -s -X POST -H 'X-Gw: 1' -H 'X-Pw: attacker-1234' "$U/do/setup" | j "d['ok']")" 0
+# a damaged list, a damaged password file, a forgotten password, a fresh start
+printf X | dd of=$W/gwinfo.devices bs=1 seek=100 conv=notrunc 2>/dev/null
+ck "login with a damaged list" "$(li "$N")" '"ok":1'; key
+ck "damaged list is reported, a backup helps" "$(names) $(baks) $(rs 5 0) $(names)" "0 [] 1 [8, 127, 128, 13, 11] 1 11 ['LED ágy', 'LED fixed: token', 'New one']"
+sed -i 's/.$/x/' $W/gwinfo.pass; again
+ck "damaged password file" "$(li "$N") $(command curl -s "$U/a/state" | j "d['new'],'damaged' in d['r']")" '"ok":0 0 True'
+sed -i '/is damaged/d' $T/gwinfo.log
+echo 'forgotten, so new' > $W/gwinfo.pass
+ck "forgotten password: a new one in plain text" "$(li 'forgotten%2C%20so%20new') $(head -c 9 $W/gwinfo.pass)" '"ok":1 $gwinfo1$'; key
+ck "forgotten password: the old list stays shut, a new one can be uploaded" "$(baks) $(upl 1 a) $(baks)" "1 [-2, -2, -2, -2, -2] [1, 5, 0, 0, 1] 0 [-2, -2, -2, -2, -2]"
+rm -r "${W:?}"; again
+ck "fresh start" "$(command curl -s "$U/a/state") $(st "$U/a/sys") $(li '') $(ls $W 2>/dev/null)" '{"new":1,"r":""} 401 "ok":0 '
+su() { command curl -s -D $T/hdr -X POST -H 'X-Gw: 1' -H "X-Pw: $1" "$U/do/setup" | j "d['ok']"; }
+ck "first password" "$(su 123456789)$(st -X POST -H 'X-Pw: 1234567890' "$U/do/setup")$(su 1234567890)" 04031; key
+ck "logged in at once, and it cannot be set again" "$(st -H "Cookie: gw=$K" "$U/a/sys")$(command curl -s -X POST -H 'X-Gw: 1' -H 'X-Pw: another-one-1' "$U/do/setup" | j "d['ok']") $(stat -c %a $W $W/gwinfo.pass | tr '\n' ' ')" "2000 700 600 "
+ck "first upload" "$(baks) $(upl 1 a) $(baks) $(dv 0)" "0 [] [1, 5, 0, 0, 1] 0 [] 1 0 35 2700 255 1 - 1"
 [ -s $T/gwinfo.log ] && { cat $T/gwinfo.log; bad=1; }
 [ $bad = 0 ] && echo "ALL OK" || exit 1

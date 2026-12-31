@@ -28,8 +28,11 @@ Both must pass before a release. `gwinfo` and the tests must never change the ma
 The version is `VERSION` in `gwinfo.c`, nowhere else; the page and `--version` take it from there. Raise it with every build the user gets, and describe the change in `/CHANGELOG.md` (the test checks that the entry exists). Semantic versioning; before 1.0.0 a new feature raises the middle number, a fix the last one.
 
 ## Principles, do not break these
-- Writes to flash only when the user saves a changed layout (`do_layout()`): one file, `gwinfo.layout`, replaced in one step. Nothing else may write.
-- **Password:** read at startup from the first line of `/data/worgen-migatewaytools/gwinfo.pass` (8–126 bytes); it never goes into the code or the repo. Without that file nobody can log in. Without login only the start page and `/do/login` are available.
+- Writes to flash only when the user saves something (layout, device list, password) and once when it converts the files of an older version. Always `stage()` then `commit()`: the old file stays until the new one is complete. The last Bluetooth readings go to `/tmp/gwinfo.bt`, which is memory.
+- **Password and encryption:** a random data key (`dk`) encrypts `gwinfo.devices` and its backups. `gwinfo.pass` holds `dk` locked with a key made from the password (Argon2id, 4 MB, 3 passes; the settings are stated in the file). The password is stored nowhere; a login is right if it opens `dk`. Changing the password only locks the same `dk` again, so it never touches the lists. Algorithms come from `monocypher.c` (4.0.2, unchanged); never write our own.
+- `vault()` handles the states of `gwinfo.pass`: missing (first start, `/do/setup`), locked, plain text (older version or forgotten password: locked at once), damaged. When converting, `gwinfo.pass` is written first, so a power cut never leaves a list without its key.
+- Without login only the start page, `/a/state`, `/do/login` and, while there is no password, `/do/setup` are available. Logging out wipes `dk` and the tokens from memory.
+- The device list is kept without Bluetooth keys, 24-digit tokens and the gateway's own token. Every change first makes a backup (`dev_save()`, the last five). The page sends the ID (`d=`) with every number, because the numbering changes with the list.
 - The session key lives in memory only, so a restart requires a new login. After a wrong password there is a 2-second wait.
 - Masking: by field name (`mask()`) and by appearance (`shape()`: long hex or base64). `t=1` also returns the original, but only the masked version may go into the downloaded report.
 - Plain-text logs go through `redact_line()`: everything after a suspicious word is masked, even harmless text.
@@ -39,7 +42,7 @@ The version is `VERSION` in `gwinfo.c`, nowhere else; the page and `--version` t
 - All external text goes through `J()`, and hub and MQTT content also through `redact()` (including lists, objects and JSON embedded in strings).
 - `run()` runs fixed commands only; user input must not get into it.
 - The gateway's own token is never read: the stock programs are asked through `/tmp/miio_agent.socket`, not over miIO.
-- **Wi-Fi devices:** names, IDs and tokens are read at startup from `/data/worgen-migatewaytools/gwinfo.devices`. Tokens never go out. Only the models in `MD[]`, their listed properties and values within range (`do_dev()`). A reply counts only if its checksum proves the token.
+- **Wi-Fi devices:** names, IDs and tokens come from the encrypted list, uploaded on the Settings page. Tokens never go out. Only the models in `MD[]`, their listed properties and values within range (`do_dev()`). A reply counts only if its checksum proves the token.
 - A device that does not answer is left alone for a minute, because waiting for it stops the whole program. Switching a plug asks for confirmation.
 - **Bluetooth readings:** only listening on `lo` (`bt_*`), nothing is sent. Everything but temperature, humidity and battery is dropped at once. Never bind a stock program's address in the hub to get them.
 - Over MQTT only the four fixed `read` requests in `RN[]` may be sent.
@@ -47,7 +50,7 @@ The version is `VERSION` in `gwinfo.c`, nowhere else; the page and `--version` t
 - Siren: at most 1 second per click. Changing the alarm mode and restarting ask for confirmation.
 
 ## Look of the page
-Three tabs. **Dashboard:** only what is proven to work (the part answered with a value, or the device is on the gateway's own list). **Discovery:** autodiscovery sorts everything into works / found but not usable here / no answer; the switches decide what the dashboard shows; the single tests are under "Detailed tests". **System:** status.
+Four tabs. **Dashboard:** only what is proven to work (the part answered with a value, or the device is on the gateway's own list). **Discovery:** autodiscovery sorts everything into works / found but not usable here / no answer; the switches decide what the dashboard shows; the single tests are under "Detailed tests". **System:** status. **Settings:** devices, backups, password. The bar shown while a password is being checked is an estimate from the last time (`prog()`), because the program answers only when it is done.
 The dashboard has the gateway and its own controls on the left (from 1100 px) and the groups lights, plugs, sensors and buttons on the right. What cannot be used right now is drawn smaller and goes last. Edit mode changes order and visibility; both are saved on the gateway. Every card goes through `card()` and `put()`. The latest event is in a bar fixed to the bottom of the window (`shw()`), hidden while editing.
 The gateway on the dashboard lights its surroundings in the real LED colour; that is the only showpiece, keep the rest quiet. After setting something, ask the gateway again and say whether it really changed. No outside fonts, images or scripts. Check changes in light and dark mode and at 375 px width.
 
@@ -57,6 +60,10 @@ The gateway on the dashboard lights its surroundings in the real LED colour; tha
 | `GET /a/sys`, `/a/wifi`, `/a/procs` | system (with the LED state read back from the pins, -1 if unknown), Wi-Fi, processes |
 | `GET /a/zb`, `/a/ble` | Zigbee devices; Bluetooth and Mesh devices |
 | `GET /a/bt` | last Bluetooth readings since startup: temperature and humidity × 10, battery % |
+| `GET /a/state` (no login) | `new`: no password yet; `r`: what is wrong with `gwinfo.pass` |
+| `POST /do/setup`, `/do/pass` (`X-Pw`, `X-New`) | first password, change it |
+| `POST /do/devs?v=0,1` (body: the text file) | preview or save an upload: `new`, `upd`, `same`, `bad` (blocks without a usable ID), `list` |
+| `POST /do/devdel?v=I&d=ID`, `GET /a/baks`, `POST /do/restore?v=I&t=TIME` | remove a device, backups (`n` < 0: cannot be opened), restore one |
 | `GET /a/layout`, `POST /do/layout` (JSON body) | order of groups and cards, hidden cards |
 | `GET /a/devs`, `/a/dev?v=I` | configured devices without tokens; state of one (`f=1`: ask even if it did not answer a moment ago) |
 | `GET /a/live?v=N` | Zigbee events after number N |
@@ -74,10 +81,10 @@ The gateway on the dashboard lights its surroundings in the real LED colour; tha
 | `POST /do/dev?v=I&p=P&x=X` | sets a lamp or plug; P: 0 on, 1 brightness, 2 colour temperature, 3 colour, 4 mode |
 | `POST /do/beep?v=0..3`, `/do/arm?v=0..3`, `/do/night?v=0,1`, `/do/reboot?v=1` | beeper, alarm mode, night light, restart |
 
-Options: `-v` or `--version` prints the version, `-p` web port, `-r` root folder for testing, `-i` interface, `-q` MQTT port, `-m` miIO port, `-c` port of `miio_client` (the last three for tests).
+Options: `--bench` measures the password check, `-v` or `--version` prints the version, `-p` web port, `-r` root folder for testing, `-i` interface, `-q` MQTT port, `-m` miIO port, `-c` port of `miio_client` (the last three for tests).
 
 ## Next step
-The user installs it with `/data/worgen-migatewaytools/gwinfo.devices`, tries the lamps, the plug and the thermometers, and reports the result. Planned after that: reading the tokens from the gateway itself, see `docs/FINDINGS.md`. Update the "Open questions" section of `docs/FINDINGS.md` based on that.
+The user installs 0.3.0, checks that the old password and devices are converted, tries Settings, and sends the output of `gwinfo --bench` so that the cost of a login can be set. Planned after that: reading the tokens from the gateway itself, see `docs/FINDINGS.md`. Update the "Open questions" section of `docs/FINDINGS.md` based on that.
 
 ## Known minor issue
 The "No MQTT connection" message stays on screen after the connection returns, until you switch tabs.
