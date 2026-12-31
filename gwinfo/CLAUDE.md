@@ -76,7 +76,7 @@ The gateway on the dashboard lights its surroundings in the real LED colour; tha
 | `GET /a/link` | per Zigbee device since startup: link quality and parent (heartbeats), signal strength (every report), battery (`bat` %, `mv`; mostly from heartbeats), received and probably lost messages (holes in the numbering of `gw/+/MessageReceived`), clusters used, model stated by the device; `heard` is 1 if a raw message arrived |
 | `GET /a/log?v=0,1` | connection-related lines of the kernel log or `/var/log/miio_client.log` |
 | `/a/ask`, `/a/sniff`, `/a/log` + `t=1` | the original text next to the masked one (`t` field) |
-| `POST /do/login` (`X-Pw` header), `/do/logout` | log in, log out of every browser |
+| `POST /do/login` (`X-Pw` header), `/do/logout` | log in, log out of every browser; `/do/logout?v=2` only drops the cookie of this browser |
 | `POST /do/led?v=0..7` | bits: 1 red, 2 green, 4 blue |
 | `POST /do/dev?v=I&p=P&x=X` | sets a lamp or plug; P: 0 on, 1 brightness, 2 colour temperature, 3 colour, 4 mode |
 | `POST /do/beep?v=0..3`, `/do/arm?v=0..3`, `/do/night?v=0,1`, `/do/reboot?v=1` | beeper, alarm mode, night light, restart |
@@ -84,7 +84,7 @@ The gateway on the dashboard lights its surroundings in the real LED colour; tha
 Options: `--bench` measures the password check, `-v` or `--version` prints the version, `-p` web port, `-r` root folder for testing, `-i` interface, `-q` MQTT port, `-m` miIO port, `-c` port of `miio_client` (the last three for tests).
 
 ## Next step
-The user installs 0.3.1, checks that button batteries and thermometer signal strength appear (up to an hour and 20 minutes), checks that the old password and devices are converted, tries Settings, and sends the output of `gwinfo --bench` so that the cost of a login can be set. Planned after that: reading the tokens from the gateway itself, see `docs/FINDINGS.md`. Update the "Open questions" section of `docs/FINDINGS.md` based on that.
+Confirmed by the user on the real device (2026-12-31, 0.3.x): locking the password and the list took about 10 seconds, uploading the token list works, and everything they looked at works. Not reported separately yet: button batteries and thermometer signal strength (0.3.1), restoring a backup, changing the password, `gwinfo --bench`. Planned after that: reading the tokens from the gateway itself, see `docs/FINDINGS.md`. Update the "Open questions" section of `docs/FINDINGS.md` based on that.
 
 ## Known minor issue
 The "No MQTT connection" message stays on screen after the connection returns, until you switch tabs.

@@ -2,6 +2,17 @@
 
 Each module has its own version. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), the numbers follow [Semantic Versioning](https://semver.org/).
 
+## gwinfo 0.3.2 - 2026-12-31
+### Added
+- "Log out" button at the top of every page; it logs out only the browser you are using
+
+### Changed
+- Settings redesigned: a menu with Devices, Backups and Access, a device table with lamps and plugs separated from the rest, and a preview that takes the place of the table while you check an upload
+- "Log out of every browser" moved from System to Settings, Access, and asks before it does so
+
+### Fixed
+- The name of the Dashboard tab was cut off on phones
+
 ## gwinfo 0.3.1 - 2026-12-31
 ### Added
 - Battery level of the Zigbee buttons, worked out from the voltage they report about once an hour

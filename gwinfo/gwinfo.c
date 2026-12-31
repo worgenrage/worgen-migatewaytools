@@ -1,6 +1,6 @@
 /* gwinfo: lightweight web page for the Xiaomi mgl03 gateway. One process, one thread. Writes to flash only when the user saves something. */
 #define _GNU_SOURCE
-#define VERSION "0.3.1" /* also add it to CHANGELOG.md */
+#define VERSION "0.3.2" /* also add it to CHANGELOG.md */
 #include <arpa/inet.h>
 #include <ctype.h>
 #include <dirent.h>
@@ -1919,6 +1919,10 @@ static void serve(int fd, char *r) {
 	if (!logged(r)) { reply(fd, "401 Unauthorized", "text/plain", "", "", 0); return; } /* everything below requires login */
 	int mine = v < 0 || v >= ndv || qis(u, "d", dv[v].id); /* the list may have changed since the page was loaded */
 	if (post) {
+		if (!strcmp(path, "/do/logout") && v == 2) { /* only this browser: it drops its cookie, the others stay */
+			reply(fd, "200 OK", "application/json; charset=utf-8", "Set-Cookie: gw=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict\r\n", "{\"ok\":1,\"r\":\"\"}", 15);
+			return;
+		}
 		if (!strcmp(path, "/do/logout")) { if (new_sess()) exit(1); lock(); P("{\"ok\":1,\"r\":\"\"}"); } /* logs out every browser and forgets the tokens */
 		else if (!strcmp(path, "/do/layout")) do_layout(fd, r, end + 4);
 		else if (!strcmp(path, "/do/devs")) do_devs(fd, r, end + 4, v == 1);

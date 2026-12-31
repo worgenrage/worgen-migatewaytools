@@ -192,6 +192,7 @@ Drops every 90 minutes almost exactly (about 5403–5408 s after each reconnecti
 - The SoC has a crypto engine: the bootloader of an Aqara gateway with the same RTL8197F prints `Realtek Crypto Engine v0.1` 🌐 (niceboygithub/AqaraM1SM2fw issue 16).
 - The stock 1.5.6 kernel seems to have no driver for it: its strings show only the software versions (`aes-generic`, `sha256-generic`), and the root has no `/dev/crypto` or `/dev/hwrng` 📦. `/dev/urandom` exists. A chip-bound key was not found ❓.
 - `rcS` mounts `/data/miio` with eCryptfs (AES-128) unless it finds an old unencrypted folder. The passphrase files are in the read-only root (`/etc/ecryptfs-*`), so they come with the firmware image and protect little 📦.
+- Argon2id with 4 MB and 3 passes: the user saw about 10 seconds for the encryption step on the gateway ✅ (by eye, not measured with `--bench`).
 
 ## From the source of XiaomiGateway3 🌐 (AlexxIT, commit 9d98b3a, read on 2026-12-31; not tried here)
 - Zigbee buttons such as `lumi.sensor_switch` report `8.0.2008` (battery voltage in mV; it counts 2700 as 0 % and 3200 as 100 %), `8.0.9001` (battery low), `8.0.2001` (battery as sent) and `8.0.2006` (chip temperature).

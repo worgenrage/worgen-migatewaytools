@@ -197,6 +197,7 @@ ck "old password refused after a restart" "$(li "$PW")" '"ok":0'; sleep 2.2
 ck "new password works after a restart" "$(li "$N")" '"ok":1'; key
 ck "list and backups from before can still be opened" "$(names) $(baks) $(dv 0)" "11 ['LED ágy', 'LED fixed: token', 'New one'] 0 [8, 127, 128, 13, 11] 1 0 35 2700 255 1 - 1"
 ck "last Bluetooth readings survive a restart" "$(curl -s "$U/a/bt" | j "[tuple(x.get(k) for k in ('did','temp','hum','bat','rssi')) for x in d['d']]")" "[('blt.3.0', -50, 543, 90, -71), ('blt.3.1', 216, 450, 100, None), ('blt.3.3', -33, 510, None, None), ('blt.3.8', None, None, None, -90)]"
+ck "log out of this browser only" "$(curl -si -X POST -H 'X-Gw: 1' "$U/do/logout?v=2" | tr -d '\r' | grep -cE '^Set-Cookie: gw=; .*Max-Age=0|^\{"ok":1,"r":""\}$')$(st -H "Cookie: gw=$K" "$U/a/sys")$(st -X POST -H 'X-Gw: 1' -H 'Cookie: gw=x' "$U/do/logout?v=2")" 2200401
 curl -s -X POST -H 'X-Gw: 1' "$U/do/logout" >/dev/null; ck "blocked after logout" "$(st -H "Cookie: gw=$K" "$U/a/sys")$(st -X POST -H 'X-Gw: 1' "$U/do/devs?v=1")$(st -X POST -H 'X-Gw: 1' "$U/do/pass")$(st "$U/a/baks")" 401401401401
 ck "a first password cannot be set when there is one" "$(command curl -s -X POST -H 'X-Gw: 1' -H 'X-Pw: attacker-1234' "$U/do/setup" | j "d['ok']")" 0
 # a damaged list, a damaged password file, a forgotten password, a fresh start
