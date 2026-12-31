@@ -1,14 +1,26 @@
-# worgen-migatewaytools
+# Worgen-MiGatewayTools
 
-Small tools for the Xiaomi Multimode Gateway (`lumi.gateway.mgl03`) running modified firmware.
+**A small Mi Home of your own, running on the Xiaomi Multimode Gateway itself.** Open the gateway's address in a browser and control its light, siren and alarm mode, your Xiaomi lamps and plugs, and see your thermometers and wireless buttons. No app, no cloud, no Home Assistant and no extra computer: one 216 kB file on the gateway serves the whole page.
 
-| Module | Purpose |
+![Dashboard on a real gateway](docs/images/dashboard-live.jpg)
+*The dashboard on a real gateway*
+
+**It does not replace Mi Home.** Adding devices, automations and firmware stay in the app, only [some models](#supported-devices) can be controlled, and it works on your home network only. Mi Home keeps working next to it.
+
+It needs a `lumi.gateway.mgl03` with [modified firmware](#preparing-the-gateway).
+
+| Dark mode | On a phone |
 |---|---|
-| [gwinfo](gwinfo/) | Lightweight, password-protected web page: control, devices, system status, discovery |
+| <img src="docs/images/dashboard-dark.png" width="620" alt="Dashboard in dark mode"> | <img src="docs/images/phone.png" width="217" alt="Dashboard on a phone"> |
 
-## gwinfo
+| Settings | System |
+|---|---|
+| <img src="docs/images/settings.png" width="420" alt="Settings page with the device list"> | <img src="docs/images/system.png" width="420" alt="System page with status, programs and log"> |
 
-One static binary of about 216 kB with the web page built in. It needs nothing else on the gateway and writes to flash only when you save something: the dashboard layout, the device list or the password. A small log records faults and logins.
+*These four were taken with made-up devices and data.*
+
+## What it does
+The program is called `gwinfo`. It writes to flash only when you save something (the dashboard layout, the device list or the password), plus a small log of faults and logins.
 
 | Tab | What it does |
 |---|---|
@@ -17,9 +29,9 @@ One static binary of about 216 kB with the web page built in. It needs nothing e
 | Settings | upload the token list, see and remove devices, backups, password |
 | Discovery | what the gateway answers, hardware inventory, live MQTT messages, Zigbee signal, connection log, network scan, downloadable report |
 
-**Status:** passes every test on a fake gateway and in a MIPS emulator. An earlier build also ran on a real gateway (LED, beeper, Zigbee, Bluetooth, logs, network scan, alarm state, night light, hardware walk, Zigbee chip, live messages). Controlling lamps, thermometer readings, the editable dashboard, uploading the device list and its encryption are confirmed as well. Switching the alarm mode, counting lost Zigbee messages, listing devices by their messages, controlling a plug, restoring a backup, changing the password, and everything new in 0.4.0 (running as a service, log) have **not been confirmed there yet**.
+**Status:** passes every test on a fake gateway and in a MIPS emulator. An earlier build also ran on a real gateway (LED, beeper, Zigbee, Bluetooth, logs, network scan, alarm state, night light, hardware walk, Zigbee chip, live messages). Controlling lamps, thermometer readings, the editable dashboard, uploading the device list and its encryption, button batteries and starting as a service are confirmed as well. Switching the alarm mode, counting lost Zigbee messages, listing devices by their messages, controlling a plug, restoring a backup, changing the password, and the automatic restart after a fault have **not been confirmed there yet**.
 
-### What you need
+## What you need
 | | |
 |---|---|
 | Gateway | Xiaomi Multimode Gateway, model `lumi.gateway.mgl03`. Not for the Multimode Gateway 2 or the Aqara hubs |
@@ -81,7 +93,7 @@ Other ways, if this one fails. Write their results into a text file in the form 
 - [XiaomiGateway3](https://github.com/AlexxIT/XiaomiGateway3#obtain-mi-home-device-token): shows the tokens of every device in its settings, if you have Home Assistant
 - [python-miio](https://github.com/rytilahti/python-miio): `miiocli cloud`
 
-### Supported devices
+## Supported devices
 | Device | What works |
 |---|---|
 | `yeelink.light.color5` | on/off, brightness, white and coloured light |
@@ -93,8 +105,10 @@ Other ways, if this one fails. Write their results into a text file in the form 
 Other devices in the list are shown on the Settings page but cannot be controlled yet.
 
 ## Installing gwinfo
+**There is one file to copy.** The page is inside the program, and its settings folder (`/data/worgen-migatewaytools/`) is created by the program itself.
+
 1. Download the program from [gwinfo/test-binaries](gwinfo/test-binaries/), or build it yourself: `cd gwinfo && ./test.sh`
-2. Copy it to `/data/bin/gwinfo` on the gateway and check its md5.
+2. Create `/data/bin` on the gateway (`mkdir -p /data/bin`), copy the program there as `/data/bin/gwinfo` and check its md5.
 3. Start it as a service: `/data/bin/gwinfo -d`
 4. Open `http://GATEWAY_IP:8090` and choose a password right away.
 5. Optional: upload your token list on the Settings page.
@@ -120,6 +134,7 @@ Other devices in the list are shown on the Settings page but cannot be controlle
 - [docs/FINDINGS.md](docs/FINDINGS.md): everything we know about the device so far
 - [gwinfo/CLAUDE.md](gwinfo/CLAUDE.md): how the program works, its API, building and testing
 - [THIRD_PARTY.md](THIRD_PARTY.md): code and data from others, with their licences
+- [gwinfo/](gwinfo/): the source code
 - [tests/](tests/): a fake gateway for testing without the real device
 
 ## Sources and thanks

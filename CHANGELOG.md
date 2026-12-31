@@ -2,6 +2,12 @@
 
 Each module has its own version. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), the numbers follow [Semantic Versioning](https://semver.org/).
 
+## gwinfo 0.4.1 - 2026-12-31
+### Changed
+- The page is called Worgen-MiGatewayTools instead of "Gateway"
+- Clearer message when the uploaded file is not a device list
+- README: what the project is and is not, screenshots, shorter installation
+
 ## gwinfo 0.4.0 - 2026-12-31
 ### Added
 - Runs as a service with `gwinfo -d`: no `nohup`, redirection or `&` needed. A small second process starts it again if it crashes or hangs, with growing pauses of at most 5 minutes

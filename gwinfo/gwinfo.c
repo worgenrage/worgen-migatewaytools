@@ -1,6 +1,6 @@
 /* gwinfo: lightweight web page for the Xiaomi mgl03 gateway. One thread; as a service a second process watches over it. Writes to flash only when the user saves something, and to the log. */
 #define _GNU_SOURCE
-#define VERSION "0.4.0" /* also add it to CHANGELOG.md */
+#define VERSION "0.4.1" /* also add it to CHANGELOG.md */
 #include <arpa/inet.h>
 #include <ctype.h>
 #include <dirent.h>
@@ -1763,7 +1763,7 @@ static void do_devs(int fd, const char *r, const char *got, int store) { /* adds
 	const char *e = 0;
 	if (n < 0) e = "The file did not arrive in one piece, or it is larger than 64 kB.";
 	else if ((n = dev_parse(b, in, &bad)) < 0) e = "The file lists more than 128 devices.";
-	else if (!n) e = "There are no devices in this file. It has to be the text file saved by Xiaomi Cloud Tokens Extractor.";
+	else if (!n) e = "There are no devices in this file. It has to be a text file with the list shown by Xiaomi Cloud Tokens Extractor, not its JSON output.";
 	if (!e) memcpy(m, dv, sizeof dv);
 	for (int i = 0; !e && i < n; i++) {
 		int k = 0;

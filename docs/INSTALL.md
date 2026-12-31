@@ -3,6 +3,8 @@
 The commands use `gwinfo`. They were checked against the gateway's own BusyBox in an emulator, and `gwinfo` has run on a real gateway. Running as a service (`-d`) and automatic start have not been confirmed there yet.
 
 ## Where things go
+You copy **one file**, `/data/bin/gwinfo`. Only the folder `/data/bin` has to be created for it, the command in step 2 does that. The program creates `/data/worgen-migatewaytools/` and everything in it when it needs them.
+
 Only `/data` survives a reboot. The root file system is read-only, and `/tmp` is in memory.
 
 | Path | Content |

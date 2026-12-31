@@ -196,7 +196,7 @@ Drops every 90 minutes almost exactly (about 5403–5408 s after each reconnecti
 - `gwinfo` 0.3.x in `htop` ✅: 512 kB resident, 848 kB virtual, 0.0 % processor.
 
 ## From the source of XiaomiGateway3 🌐 (AlexxIT, commit 9d98b3a, read on 2026-12-31; not tried here)
-- Zigbee buttons such as `lumi.sensor_switch` report `8.0.2008` (battery voltage in mV; it counts 2700 as 0 % and 3200 as 100 %), `8.0.9001` (battery low), `8.0.2001` (battery as sent) and `8.0.2006` (chip temperature).
+- Zigbee buttons such as `lumi.sensor_switch` report `8.0.2008` (battery voltage in mV; it counts 2700 as 0 % and 3200 as 100 %), `8.0.9001` (battery low), `8.0.2001` (battery as sent) and `8.0.2006` (chip temperature). The battery level of a button was seen on the real device ✅ (2026-12-31, gwinfo 0.3.x).
 - Battery Zigbee devices send a heartbeat about every 55 minutes; it calls them unavailable after 170 minutes. Bluetooth devices: keep-alive about every 20 minutes, unavailable after 65.
 - `_sync.ble_keep_alive` lists `did` and `rssi` of the Bluetooth devices. `silabs_ncp_bt` contains the method name 📦; `gwinfo` 0.3.1 reads it on the same path as the readings ✅.
 - Raw Zigbee messages (`gw/+/MessageReceived`) also carry `linkQuality` and `rssi`.
