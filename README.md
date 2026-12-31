@@ -12,7 +12,7 @@ One static binary of about 300 kB with the web page built in. It needs nothing e
 
 | Tab | What it does |
 |---|---|
-| Dashboard | LED colour, beeper, alarm mode, night light, Xiaomi lamps and plugs, thermometer readings, live button presses |
+| Dashboard | LED colour, beeper, alarm mode, night light, Xiaomi lamps and plugs, thermometer readings with signal strength, button batteries, live button presses |
 | System | memory, storage, Wi-Fi, running programs, restart |
 | Settings | upload the token list, see and remove devices, backups, password |
 | Discovery | what the gateway answers, hardware inventory, live MQTT messages, Zigbee signal, connection log, network scan, downloadable report |

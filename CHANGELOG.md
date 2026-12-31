@@ -2,6 +2,11 @@
 
 Each module has its own version. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), the numbers follow [Semantic Versioning](https://semver.org/).
 
+## gwinfo 0.3.1 - 2026-12-31
+### Added
+- Battery level of the Zigbee buttons, worked out from the voltage they report about once an hour
+- Signal strength of the Bluetooth thermometers, from the list the gateway sends about every 20 minutes
+
 ## gwinfo 0.3.0 - 2026-12-31
 ### Added
 - Settings page: upload the token list saved by Xiaomi Cloud Tokens Extractor with a preview before saving, see the devices without their tokens, remove one, restore one of the last five backups, change the password

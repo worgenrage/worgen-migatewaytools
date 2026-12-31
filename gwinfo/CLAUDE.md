@@ -44,7 +44,7 @@ The version is `VERSION` in `gwinfo.c`, nowhere else; the page and `--version` t
 - The gateway's own token is never read: the stock programs are asked through `/tmp/miio_agent.socket`, not over miIO.
 - **Wi-Fi devices:** names, IDs and tokens come from the encrypted list, uploaded on the Settings page. Tokens never go out. Only the models in `MD[]`, their listed properties and values within range (`do_dev()`). A reply counts only if its checksum proves the token.
 - A device that does not answer is left alone for a minute, because waiting for it stops the whole program. Switching a plug asks for confirmation.
-- **Bluetooth readings:** only listening on `lo` (`bt_*`), nothing is sent. Everything but temperature, humidity and battery is dropped at once. Never bind a stock program's address in the hub to get them.
+- **Bluetooth readings:** only listening on `lo` (`bt_*`), nothing is sent. Everything but temperature, humidity, battery and signal strength is dropped at once. Never bind a stock program's address in the hub to get them.
 - Over MQTT only the four fixed `read` requests in `RN[]` may be sent.
 - The hardware walk only reads what the kernel maintains (sysfs, procfs). No I2C scan, no writing to a bus.
 - Siren: at most 1 second per click. Changing the alarm mode and restarting ask for confirmation.
@@ -59,7 +59,7 @@ The gateway on the dashboard lights its surroundings in the real LED colour; tha
 |---|---|
 | `GET /a/sys`, `/a/wifi`, `/a/procs` | system (with the LED state read back from the pins, -1 if unknown), Wi-Fi, processes |
 | `GET /a/zb`, `/a/ble` | Zigbee devices; Bluetooth and Mesh devices |
-| `GET /a/bt` | last Bluetooth readings since startup: temperature and humidity × 10, battery % |
+| `GET /a/bt` | last Bluetooth readings since the gateway started: temperature and humidity × 10, battery %, `t` time of the reading; signal in dBm (`rssi`) and its time (`st`), left out after 65 minutes without a report |
 | `GET /a/state` (no login) | `new`: no password yet; `r`: what is wrong with `gwinfo.pass` |
 | `POST /do/setup`, `/do/pass` (`X-Pw`, `X-New`) | first password, change it |
 | `POST /do/devs?v=0,1` (body: the text file) | preview or save an upload: `new`, `upd`, `same`, `bad` (blocks without a usable ID), `list` |
@@ -73,7 +73,7 @@ The gateway on the dashboard lights its surroundings in the real LED colour; tha
 | `GET /a/hw`, `/a/sniff`, `/a/lan`, `/a/aps` | hardware inventory, live MQTT, network (with maker; listens about 6 s, also for Tuya announcements on UDP 6666 and 6667), Wi-Fi networks |
 | `GET /a/walk` | what the kernel found: buses, devices and their drivers, GPIO controllers, serial ports, memory map, which program holds which device |
 | `GET /a/radio`, `?v=1` | channel, version, transmit power and info of the Zigbee chip; `v=1` sends the read requests to `zigbee/recv`, the answers arrive later |
-| `GET /a/link` | per Zigbee device since startup: link quality and parent (heartbeats), signal strength (every report), received and probably lost messages (holes in the numbering of `gw/+/MessageReceived`), clusters used, model stated by the device; `heard` is 1 if a raw message arrived |
+| `GET /a/link` | per Zigbee device since startup: link quality and parent (heartbeats), signal strength (every report), battery (`bat` %, `mv`; mostly from heartbeats), received and probably lost messages (holes in the numbering of `gw/+/MessageReceived`), clusters used, model stated by the device; `heard` is 1 if a raw message arrived |
 | `GET /a/log?v=0,1` | connection-related lines of the kernel log or `/var/log/miio_client.log` |
 | `/a/ask`, `/a/sniff`, `/a/log` + `t=1` | the original text next to the masked one (`t` field) |
 | `POST /do/login` (`X-Pw` header), `/do/logout` | log in, log out of every browser |
@@ -84,7 +84,7 @@ The gateway on the dashboard lights its surroundings in the real LED colour; tha
 Options: `--bench` measures the password check, `-v` or `--version` prints the version, `-p` web port, `-r` root folder for testing, `-i` interface, `-q` MQTT port, `-m` miIO port, `-c` port of `miio_client` (the last three for tests).
 
 ## Next step
-The user installs 0.3.0, checks that the old password and devices are converted, tries Settings, and sends the output of `gwinfo --bench` so that the cost of a login can be set. Planned after that: reading the tokens from the gateway itself, see `docs/FINDINGS.md`. Update the "Open questions" section of `docs/FINDINGS.md` based on that.
+The user installs 0.3.1, checks that button batteries and thermometer signal strength appear (up to an hour and 20 minutes), checks that the old password and devices are converted, tries Settings, and sends the output of `gwinfo --bench` so that the cost of a login can be set. Planned after that: reading the tokens from the gateway itself, see `docs/FINDINGS.md`. Update the "Open questions" section of `docs/FINDINGS.md` based on that.
 
 ## Known minor issue
 The "No MQTT connection" message stays on screen after the connection returns, until you switch tabs.

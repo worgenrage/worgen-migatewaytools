@@ -1,6 +1,6 @@
 /* gwinfo: lightweight web page for the Xiaomi mgl03 gateway. One process, one thread. Writes to flash only when the user saves something. */
 #define _GNU_SOURCE
-#define VERSION "0.3.0" /* also add it to CHANGELOG.md */
+#define VERSION "0.3.1" /* also add it to CHANGELOG.md */
 #include <arpa/inet.h>
 #include <ctype.h>
 #include <dirent.h>
@@ -415,7 +415,7 @@ static void add(typeof(ev[0]) *r, u32 *n, const char *k, int kn, const char *v, 
 	snprintf(e->v, sizeof e->v, "%.*s", vn, v);
 }
 #define NL 24
-static struct Lk { long t; int lqi, rssi, seq; u32 got, lost; char did[40], parent[24], model[33]; int heard, ncl; uint16_t cl[10]; } lk[NL]; /* what we know of each Zigbee device since startup */
+static struct Lk { long t; int lqi, rssi, seq, mv, pc; u32 got, lost; char did[40], parent[24], model[33]; int heard, ncl; uint16_t cl[10]; } lk[NL]; /* what we know of each Zigbee device since startup */
 static struct Lk *lk_get(const char *d, int dn) {
 	int s = 0;
 	if (dn < 1 || dn >= (int)sizeof lk[0].did) return 0;
@@ -424,16 +424,19 @@ static struct Lk *lk_get(const char *d, int dn) {
 		if (lk[i].t < lk[s].t) s = i; /* free or oldest slot */
 	}
 	memset(&lk[s], 0, sizeof lk[s]);
-	lk[s].lqi = lk[s].seq = -1;
+	lk[s].lqi = lk[s].seq = lk[s].pc = -1; /* mv, pc: battery in mV and in % as sent */
 	memcpy(lk[s].did, d, dn);
 found:
 	lk[s].t = now();
 	return &lk[s];
 }
-static void link_set(const char *d, int dn, int what, const char *v, int vn) { /* what: 7 = LQI, 36 = parent */
+static void link_set(const char *d, int dn, int what, const char *v, int vn) { /* what: 7 = LQI, 36 = parent, 2008 and 2001 = battery */
 	struct Lk *l = lk_get(d, dn);
 	if (!l) return;
-	if (what == 7) l->lqi = atoi(v);
+	int x = atoi(v);
+	if (what == 7) l->lqi = x;
+	else if (what == 2008) { if (x >= 1000 && x <= 5000) l->mv = x; }
+	else if (what == 2001) { if (x > 0 && x <= 100) l->pc = x; }
 	else { if (vn && *v == '"') v++, vn -= 2; snprintf(l->parent, sizeof l->parent, "%.*s", vn > 0 ? vn : 0, v); }
 }
 static unsigned hexat(const char *p, const char *k) { const char *q = strstr(p, k); return q ? strtoul(q + strlen(k), 0, 16) : 0xFFFF; }
@@ -548,6 +551,8 @@ static void on_msg(const char *t, int tn, char *p, int n) {
 			for (char *q = d; (q = strstr(q, "\"did\":\"")) && q < r;) { d = q += 7; dn = strcspn(d, "\""); } /* a heartbeat may list several devices */
 			if (!strncmp(r, "8.0.2007\"", 9)) link_set(d, dn, 7, v, 0);
 			if (!strncmp(r, "8.0.2036\"", 9)) link_set(d, dn, 36, v, strcspn(v, ",}"));
+			if (!strncmp(r, "8.0.2008\"", 9)) link_set(d, dn, 2008, v, 0); /* mostly in the hourly heartbeat */
+			if (!strncmp(r, "8.0.2001\"", 9)) link_set(d, dn, 2001, v, 0);
 			if (!rep) continue;
 			snprintf(txt, sizeof txt, "%.*s=%.*s", rn < 24 ? rn : 24, r, (int)strcspn(v, ",}"), v);
 			/* 13.x button, 3.x/4.x output, 0.x measurement, 8.0.2008/2001 battery */
@@ -853,6 +858,9 @@ static void api_radio(int ask) { /* v=1 sends the read requests; the answers arr
 static void api_link(void) {
 	P("{\"now\":%ld,\"mqtt\":%d,\"l\":[", now(), mqst);
 	for (int i = 0, n = 0; i < NL; i++) if (lk[i].t) { P("%s{\"did\":", n++ ? "," : ""); J(lk[i].did); P(",\"lqi\":%d,\"rssi\":%d,\"got\":%u,\"lost\":%u,\"parent\":", lk[i].lqi, lk[i].rssi, lk[i].got, lk[i].lost); J(lk[i].parent); P(",\"t\":%ld,\"heard\":%d,\"model\":", lk[i].t, lk[i].heard); J(lk[i].model);
+		int b = lk[i].mv ? (lk[i].mv - 2700) / 5 : lk[i].pc; /* a button cell is empty at 2.7 V and full at 3.2 V */
+		if (lk[i].mv || b >= 0) P(",\"bat\":%d", b < 0 ? 0 : b > 100 ? 100 : b);
+		if (lk[i].mv) P(",\"mv\":%d", lk[i].mv);
 		P(",\"cl\":["); for (int k = 0; k < lk[i].ncl; k++) P("%s\"%04x\"", k ? "," : "", lk[i].cl[k]); P("]}"); }
 	P("]}");
 }
@@ -1347,7 +1355,8 @@ static void do_dev(int i, int k, int v) { /* only the listed properties of the l
  * silabs_ncp_bt sends each decrypted reading through miio_agent to miio_client, over TCP on the loopback interface.
  * We only listen to that traffic; no stock program is touched. Everything but the readings is dropped at once. */
 static int CLOUDPORT = 54322, bl = -1, btnew;
-static struct Bt { char did[24]; long t; int v[3]; long at[3]; } bt[16]; /* temperature x 10, humidity x 10, battery %; at: when, 0 = never */
+static struct Bt { char did[24]; long t; int v[3]; long at[3], st; int sig; } bt[16]; /* temperature x 10, humidity x 10, battery %; at: when, 0 = never; sig, st: signal in dBm and when */
+#define BTSIG 3900 /* the gateway reports the signal about every 20 minutes; after three missed reports it is not shown */
 #define BTFILE "/tmp/gwinfo.bt" /* in memory, so it is gone after a reboot and costs no flash */
 static void bt_keep(void) {
 	char f[256], t[256];
@@ -1364,7 +1373,7 @@ static void bt_back(void) {
 	if (rd(BTFILE, b, sizeof b) != sizeof bt) return;
 	memcpy(bt, b, sizeof bt);
 	for (int i = 0; i < (int)(sizeof bt / sizeof *bt); i++) {
-		int ok = memchr(bt[i].did, 0, sizeof bt[i].did) && !strncmp(bt[i].did, "blt.", 4) && bt[i].t > 0 && bt[i].t <= now() + 60;
+		int ok = memchr(bt[i].did, 0, sizeof bt[i].did) && !strncmp(bt[i].did, "blt.", 4) && bt[i].t >= 0 && bt[i].t <= now() + 60 && bt[i].st >= 0 && bt[i].st <= now() + 60;
 		if (!ok) memset(&bt[i], 0, sizeof bt[i]);
 	}
 }
@@ -1382,19 +1391,31 @@ static void bt_open(void) {
 	setsockopt(bl, SOL_SOCKET, SO_RCVBUF, &sz, sizeof sz);
 	if (setsockopt(bl, SOL_SOCKET, SO_ATTACH_FILTER, &g, sizeof g) || bind(bl, (void *)&a, sizeof a)) { close(bl); bl = -1; }
 }
-static void bt_set(const char *d, int dn, int k, int v) {
-	static const int lo[] = {-400, 0, 0}, hi[] = {1000, 1000, 100};
+static struct Bt *bt_get(const char *d, int dn) {
 	int s = 0;
-	if (dn < 1 || dn >= (int)sizeof bt[0].did || v < lo[k] || v > hi[k]) return;
+	#define SEEN(i) (bt[i].t > bt[i].st ? bt[i].t : bt[i].st)
+	if (dn < 1 || dn >= (int)sizeof bt[0].did) return 0;
 	for (int i = 0; i < (int)(sizeof bt / sizeof *bt); i++) {
-		if (!strncmp(bt[i].did, d, dn) && !bt[i].did[dn]) { s = i; goto found; }
-		if (bt[i].t < bt[s].t) s = i;
+		if (!strncmp(bt[i].did, d, dn) && !bt[i].did[dn]) return &bt[i];
+		if (SEEN(i) < SEEN(s)) s = i; /* free or oldest slot */
 	}
 	memset(&bt[s], 0, sizeof bt[s]);
 	memcpy(bt[s].did, d, dn);
-found:
-	bt[s].v[k] = v;
-	bt[s].t = bt[s].at[k] = now();
+	return &bt[s];
+}
+static void bt_set(const char *d, int dn, int k, int v) {
+	static const int lo[] = {-400, 0, 0}, hi[] = {1000, 1000, 100};
+	struct Bt *b = v < lo[k] || v > hi[k] ? 0 : bt_get(d, dn);
+	if (!b) return;
+	b->v[k] = v;
+	b->t = b->at[k] = now();
+	btnew = 1;
+}
+static void bt_sig(const char *d, int dn, int v) { /* does not touch the time of the reading */
+	struct Bt *b = v >= 0 || v < -127 ? 0 : bt_get(d, dn);
+	if (!b) return;
+	b->sig = v;
+	b->st = now();
 	btnew = 1;
 }
 static int tenths(double f) { return f > -1000 && f < 1000 ? (int)(f * 10 + (f < 0 ? -.5 : .5)) : 99999; }
@@ -1419,7 +1440,12 @@ static void bt_msg(char *m) { /* one message */
 	if (!d) return;
 	d += 7;
 	int dn = strcspn(d, "\"");
-	if (strstr(m, "\"_async.ble_event\"")) for (q = m; (q = strstr(q, "\"eid\":"));) {
+	if (strstr(m, "\"_sync.ble_keep_alive\"")) for (q = m; (q = strchr(q + 1, '{'));) { /* a list of did and rssi */
+		char *e = strchr(q, '}'), *i = strstr(q, "\"did\":\"blt.");
+		int v;
+		if (e && i && i < e && obj_num(q, e, "\"rssi\":", &v)) bt_sig(i + 7, strcspn(i + 7, "\""), v);
+	}
+	else if (strstr(m, "\"_async.ble_event\"")) for (q = m; (q = strstr(q, "\"eid\":"));) {
 		int eid = atoi(q += 6);
 		char *n = strstr(q, "\"eid\":"), *x = strstr(q, "\"edata\":\"");
 		if (x && (!n || x < n)) bt_event(d, dn, eid, x + 9, strcspn(x + 9, "\""));
@@ -1463,9 +1489,10 @@ static void api_bt(void) {
 	static const char *k[] = {"temp", "hum", "bat"};
 	int c = 0;
 	P("{\"on\":%d,\"now\":%ld,\"d\":[", bl >= 0, now());
-	for (int i = 0; i < (int)(sizeof bt / sizeof *bt); i++) if (bt[i].t) {
+	for (int i = 0; i < (int)(sizeof bt / sizeof *bt); i++) if (*bt[i].did) {
 		P("%s{\"did\":", c++ ? "," : ""); J(bt[i].did); P(",\"t\":%ld", bt[i].t);
 		for (int j = 0; j < 3; j++) if (bt[i].at[j]) P(",\"%s\":%d", k[j], bt[i].v[j]);
+		if (bt[i].st && now() - bt[i].st < BTSIG) P(",\"rssi\":%d,\"st\":%ld", bt[i].sig, bt[i].st);
 		P("}");
 	}
 	P("]}");

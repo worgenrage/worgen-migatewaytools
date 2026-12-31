@@ -196,10 +196,12 @@ Drops every 90 minutes almost exactly (about 5403–5408 s after each reconnecti
 ## From the source of XiaomiGateway3 🌐 (AlexxIT, commit 9d98b3a, read on 2026-12-31; not tried here)
 - Zigbee buttons such as `lumi.sensor_switch` report `8.0.2008` (battery voltage in mV; it counts 2700 as 0 % and 3200 as 100 %), `8.0.9001` (battery low), `8.0.2001` (battery as sent) and `8.0.2006` (chip temperature).
 - Battery Zigbee devices send a heartbeat about every 55 minutes; it calls them unavailable after 170 minutes. Bluetooth devices: keep-alive about every 20 minutes, unavailable after 65.
-- `_sync.ble_keep_alive` lists `did` and `rssi` of the Bluetooth devices. It should pass on the same path as the readings.
+- `_sync.ble_keep_alive` lists `did` and `rssi` of the Bluetooth devices. `silabs_ncp_bt` contains the method name 📦; `gwinfo` 0.3.1 reads it on the same path as the readings ❓.
 - Raw Zigbee messages (`gw/+/MessageReceived`) also carry `linkQuality` and `rssi`.
 - Its normal rate of Zigbee overruns (`oe`) is 1 or 2 an hour.
 - Router settings it calls important: fixed channel 1 to 11, 20 MHz width, WPA2, and answering the gateway's ping.
+- The cloud tells the gateway how often to pass on Bluetooth readings (`_sync.ble_query_prod`, `upRule`): for temperature and humidity an interval of 180 to 600 s and a smallest change. This fits the 3 to 4 minutes the user waits for the first reading ❓.
+- The key of a Bluetooth device (`beaconkey`, also called bindkey) comes from the cloud as well (`_sync.ble_query_dev_list`, valid for 1800 s); the gateway keeps a copy in `mible_local.db`. openmiio_agent stores these answers itself, so that Bluetooth works without internet.
 - It does not control Wi-Fi devices, and it takes device tokens from the Xiaomi cloud after a login (captcha and a code by e-mail or SMS may be asked). It does not find them on the gateway.
 
 ## Open questions

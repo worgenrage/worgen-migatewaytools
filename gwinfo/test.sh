@@ -141,6 +141,15 @@ exec 7>/dev/tcp/127.0.0.1/$CP
 { E blt.3.2 4100 zz; E blt.3.2 4100 ff7f; E blt.3.2 4102; E blt.3.2 19457 0000c07f; E blt.3.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx 4106 5a; } >&7; sleep .2
 printf '{"id":3,"method":"properties_changed","params":[{"did":"blt.3.3","siid":3,"piid":1001,"value":-3.25,"tid":1},{"did":"blt.3.3","siid":3,"piid":1002,"value":51,"tid":1}]}' >&7; sleep .5; exec 7>&-
 ck "Bluetooth readings" "$(curl -s "$U/a/bt" | j "d['on'],[tuple(x.get(k) for k in ('did','temp','hum','bat')) for x in d['d']]")" "1 [('blt.3.0', -50, 543, 90), ('blt.3.1', 216, 450, 100), ('blt.3.3', -33, 510, None)]"
+# batteries: voltage in a heartbeat, percent only, nonsense
+mosquitto_pub -p $MQ -t zigbee/send -m '{"cmd":"heartbeat","params":[{"did":"lumi.a1","res_list":[{"res_name":"8.0.2008","value":3045},{"res_name":"8.0.2001","value":88}]},{"did":"lumi.a2","res_list":[{"res_name":"8.0.2001","value":41}]},{"did":"lumi.158d0000000001","res_list":[{"res_name":"8.0.2008","value":99999},{"res_name":"8.0.2001","value":0}]}]}'; sleep .5
+ck "button batteries" "$(curl -s "$U/a/link" | j "[(x.get('bat'),x.get('mv')) for x in sorted(d['l'],key=lambda x:x['did']) if x['did'] in ('lumi.a1','lumi.a2','lumi.158d0000000001')]")" "[(None, None), (69, 3045), (41, None)]"
+mosquitto_pub -p $MQ -t zigbee/send -m '{"cmd":"report","did":"lumi.a2","params":[{"res_name":"8.0.2008","value":2600}]}'; sleep .5
+ck "empty battery" "$(curl -s "$U/a/link" | j "[x['bat'] for x in d['l'] if x['did']=='lumi.a2']")" "[0]"
+# signal strength: known devices, one without a reading, impossible values; the time of the reading must not change
+exec 7>/dev/tcp/127.0.0.1/$CP; b0=$(curl -s "$U/a/bt" | j "d['d'][0]['t']"); sleep 1.1
+printf '{"method":"_sync.ble_keep_alive","params":[{"did":"blt.3.0","rssi":-71},{"did":"blt.3.8","rssi":-90},{"did":"blt.3.1","rssi":5},{"did":"blt.3.3"},{"rssi":-3},{"did":"123","rssi":-50}],"id":9}' >&7; sleep .5; exec 7>&-
+ck "Bluetooth signal strength" "$(curl -s "$U/a/bt" | j "[(x['did'],x.get('temp'),x.get('rssi')) for x in d['d']],d['d'][0]['t']==$b0")" "[('blt.3.0', -50, -71), ('blt.3.1', 216, None), ('blt.3.3', -33, None), ('blt.3.8', None, -90)] True"
 # settings: upload, backups, password
 cat > $T/up.py <<'E'
 import sys, hashlib
@@ -187,7 +196,7 @@ again
 ck "old password refused after a restart" "$(li "$PW")" '"ok":0'; sleep 2.2
 ck "new password works after a restart" "$(li "$N")" '"ok":1'; key
 ck "list and backups from before can still be opened" "$(names) $(baks) $(dv 0)" "11 ['LED ágy', 'LED fixed: token', 'New one'] 0 [8, 127, 128, 13, 11] 1 0 35 2700 255 1 - 1"
-ck "last Bluetooth readings survive a restart" "$(curl -s "$U/a/bt" | j "[tuple(x.get(k) for k in ('did','temp','hum','bat')) for x in d['d']]")" "[('blt.3.0', -50, 543, 90), ('blt.3.1', 216, 450, 100), ('blt.3.3', -33, 510, None)]"
+ck "last Bluetooth readings survive a restart" "$(curl -s "$U/a/bt" | j "[tuple(x.get(k) for k in ('did','temp','hum','bat','rssi')) for x in d['d']]")" "[('blt.3.0', -50, 543, 90, -71), ('blt.3.1', 216, 450, 100, None), ('blt.3.3', -33, 510, None, None), ('blt.3.8', None, None, None, -90)]"
 curl -s -X POST -H 'X-Gw: 1' "$U/do/logout" >/dev/null; ck "blocked after logout" "$(st -H "Cookie: gw=$K" "$U/a/sys")$(st -X POST -H 'X-Gw: 1' "$U/do/devs?v=1")$(st -X POST -H 'X-Gw: 1' "$U/do/pass")$(st "$U/a/baks")" 401401401401
 ck "a first password cannot be set when there is one" "$(command curl -s -X POST -H 'X-Gw: 1' -H 'X-Pw: attacker-1234' "$U/do/setup" | j "d['ok']")" 0
 # a damaged list, a damaged password file, a forgotten password, a fresh start
