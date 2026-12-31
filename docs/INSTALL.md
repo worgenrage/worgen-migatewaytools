@@ -36,9 +36,14 @@ Log in to the gateway with telnet (user `admin`, no password). The greeting show
 **A: the gateway downloads it from GitHub**
 ```sh
 mkdir -p /data/bin
-curl -k -L -o /data/bin/gwinfo.new https://github.com/worgenrage/worgen-migatewaytools/releases/latest/download/gwinfo
+U=https://github.com/worgenrage
+U=$U/worgen-migatewaytools
+U=$U/releases/latest/download
+curl -k -L -o /data/bin/gwinfo.new $U/gwinfo
 md5sum /data/bin/gwinfo.new
 ```
+The address is put together from short lines so that they can be copied easily; enter all of them in the same telnet session.
+
 `-k` is there because the gateway may not be able to check GitHub's certificate. That is why you must compare the md5 with the one you see in the browser.
 
 **B: through your computer**, if the gateway has no internet access or you built the program. Put `gwinfo` alone into an empty folder on the computer, because everything in that folder will be visible on your network, and start a temporary web server there. Stop it with Ctrl+C when you are done:

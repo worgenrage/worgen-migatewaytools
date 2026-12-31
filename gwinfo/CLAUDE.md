@@ -3,8 +3,8 @@
 Lightweight web page for the gateway, on port 8090 by default. Shared knowledge and prohibitions are in the main `CLAUDE.md`.
 
 **Status (2026-12-31, by the user on the real device):**
-- Confirmed: LED, beeper, night light, Zigbee, Bluetooth, logs, network scan, reading properties through the internal hub, the hardware walk, asking the Zigbee chip, serial error counters, live messages, dashboard and autodiscovery, controlling the lamps, thermometer temperature and humidity, signal strength of buttons and thermometers, the battery level of a button, uploading the token list, the encryption (a login takes 0.7 s, that setting stays), starting as a service with `-d`.
-- Not confirmed: switching the alarm mode, counting lost messages, listing devices by their messages, the plug (it was offline), battery level of a thermometer, restoring a backup, changing the password, restart after a fault, the restart button and `--restart`, automatic start at boot.
+- Confirmed: LED, beeper, night light, Zigbee, Bluetooth, logs, network scan, reading properties through the internal hub, the hardware walk, asking the Zigbee chip, serial error counters, live messages, dashboard and autodiscovery, controlling the lamps, thermometer temperature and humidity, signal strength of buttons and thermometers, the battery level of a button, uploading the token list, the encryption (a login takes 0.7 s, that setting stays), starting as a service with `-d`, `--restart`, downloading the program from the GitHub release with `curl -k -L`.
+- Not confirmed: switching the alarm mode, counting lost messages, listing devices by their messages, the plug (it was offline), battery level of a thermometer, restoring a backup, changing the password, restart after a fault, the restart button, automatic start at boot.
 
 ## Files
 - `gwinfo.c`: the program, one thread, `poll()`
