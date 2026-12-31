@@ -1,3 +1,4 @@
+/* from AlexxIT/XiaomiGateway3, MIT License, Copyright (c) 2020 AlexxIT, see THIRD_PARTY.md */
 static const char NAMES[]="\n"
 "lumi.plug\tXiaomi Plug CN\n"
 "lumi.plug.mitw01\tXiaomi Plug TW\n"

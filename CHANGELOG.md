@@ -2,6 +2,24 @@
 
 Each module has its own version. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), the numbers follow [Semantic Versioning](https://semver.org/).
 
+## gwinfo 0.4.0 - 2026-12-31
+### Added
+- Runs as a service with `gwinfo -d`: no `nohup`, redirection or `&` needed. A small second process starts it again if it crashes or hangs, with growing pauses of at most 5 minutes
+- `--stop`, `--restart`, `--status` and `--help`; a second copy does not start
+- Log in `/data/worgen-migatewaytools/gwinfo.log`: starts, faults with their place in the program, logins and wrong passwords, changes of the device list, lasting MQTT outage. At most two files of 64 kB; no passwords, tokens, device names or readings
+- System page: how gwinfo is running, how often it was restarted and why, the log, and a button that restarts only gwinfo
+- Buttons not heard for 170 minutes and thermometers not heard for 65 minutes are marked on the dashboard
+- Battery level and signal strength of the buttons survive a restart of the program
+- `run.sh` sample for starting at boot
+- README: preparing the gateway, getting the tokens, supported devices, sources; licences of third-party parts in `THIRD_PARTY.md`
+
+### Changed
+- The program is 216 kB instead of 300 kB: no debug or unwind data, simpler number handling
+- If `gwinfo.pass` is missing but there is a device list, a new password can only be set on the gateway, not on the page
+
+### Removed
+- `--bench`
+
 ## gwinfo 0.3.2 - 2026-12-31
 ### Added
 - "Log out" button at the top of every page; it logs out only the browser you are using

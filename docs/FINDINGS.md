@@ -192,12 +192,13 @@ Drops every 90 minutes almost exactly (about 5403–5408 s after each reconnecti
 - The SoC has a crypto engine: the bootloader of an Aqara gateway with the same RTL8197F prints `Realtek Crypto Engine v0.1` 🌐 (niceboygithub/AqaraM1SM2fw issue 16).
 - The stock 1.5.6 kernel seems to have no driver for it: its strings show only the software versions (`aes-generic`, `sha256-generic`), and the root has no `/dev/crypto` or `/dev/hwrng` 📦. `/dev/urandom` exists. A chip-bound key was not found ❓.
 - `rcS` mounts `/data/miio` with eCryptfs (AES-128) unless it finds an old unencrypted folder. The passphrase files are in the read-only root (`/etc/ecryptfs-*`), so they come with the firmware image and protect little 📦.
-- Argon2id with 4 MB and 3 passes: the user saw about 10 seconds for the encryption step on the gateway ✅ (by eye, not measured with `--bench`).
+- Argon2id on the gateway (`gwinfo --bench`, removed in 0.4.0) ✅: 2 MB, 3 passes 333 ms; 4 MB, 1 pass 234 ms; 4 MB, 3 passes 702 ms (used by `gwinfo`); 8 MB, 1 pass 489 ms; 8 MB, 3 passes 1426 ms. A stronger setting was considered and dropped with the user: whoever can copy the files is already on the network, where telnet has no password, and a longer password helps far more.
+- `gwinfo` 0.3.x in `htop` ✅: 512 kB resident, 848 kB virtual, 0.0 % processor.
 
 ## From the source of XiaomiGateway3 🌐 (AlexxIT, commit 9d98b3a, read on 2026-12-31; not tried here)
 - Zigbee buttons such as `lumi.sensor_switch` report `8.0.2008` (battery voltage in mV; it counts 2700 as 0 % and 3200 as 100 %), `8.0.9001` (battery low), `8.0.2001` (battery as sent) and `8.0.2006` (chip temperature).
 - Battery Zigbee devices send a heartbeat about every 55 minutes; it calls them unavailable after 170 minutes. Bluetooth devices: keep-alive about every 20 minutes, unavailable after 65.
-- `_sync.ble_keep_alive` lists `did` and `rssi` of the Bluetooth devices. `silabs_ncp_bt` contains the method name 📦; `gwinfo` 0.3.1 reads it on the same path as the readings ❓.
+- `_sync.ble_keep_alive` lists `did` and `rssi` of the Bluetooth devices. `silabs_ncp_bt` contains the method name 📦; `gwinfo` 0.3.1 reads it on the same path as the readings ✅.
 - Raw Zigbee messages (`gw/+/MessageReceived`) also carry `linkQuality` and `rssi`.
 - Its normal rate of Zigbee overruns (`oe`) is 1 or 2 an hour.
 - Router settings it calls important: fixed channel 1 to 11, 20 MHz width, WPA2, and answering the gateway's ping.

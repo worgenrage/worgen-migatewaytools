@@ -5,6 +5,7 @@ source/firmware/
 # build output
 gwinfo/gwinfo
 gwinfo/page.h
+gwinfo/gwinfo.map
 __pycache__/
 # secrets, data saved from the device
 gateway-report*.json
@@ -13,6 +14,7 @@ device.token
 gwinfo.pass
 gwinfo.devices*
 gwinfo.layout*
+gwinfo.log*
 *.db
 # Tokens and keys, never commit
 keys/
