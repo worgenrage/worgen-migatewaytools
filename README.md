@@ -107,8 +107,8 @@ Other devices in the list are shown on the Settings page but cannot be controlle
 ## Installing gwinfo
 **There is one file to copy.** The page is inside the program, and its settings folder (`/data/worgen-migatewaytools/`) is created by the program itself.
 
-1. Download the program from [gwinfo/test-binaries](gwinfo/test-binaries/), or build it yourself: `cd gwinfo && ./test.sh`
-2. Create `/data/bin` on the gateway (`mkdir -p /data/bin`), copy the program there as `/data/bin/gwinfo` and check its md5.
+1. Get `gwinfo` from the [latest release](https://github.com/worgenrage/worgen-migatewaytools/releases/latest), or build it yourself: `cd gwinfo && ./test.sh`
+2. Create `/data/bin` on the gateway (`mkdir -p /data/bin`), put the program there as `/data/bin/gwinfo` (the gateway can download it itself) and check its md5.
 3. Start it as a service: `/data/bin/gwinfo -d`
 4. Open `http://GATEWAY_IP:8090` and choose a password right away.
 5. Optional: upload your token list on the Settings page.

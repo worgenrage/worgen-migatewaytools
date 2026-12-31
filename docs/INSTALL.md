@@ -20,34 +20,43 @@ All settings live in `/data/worgen-migatewaytools/`. Only the program (`/data/bi
 
 Do not use `/data/scripts/startup.sh`: it **replaces** the stock startup. Keep out of the stock programs' folders as well (`/data/miio`, `/data/zigbee`, `/data/conf` and so on).
 
-## 1. Get the program
-Download the program, [gwinfo/test-binaries/gwinfo](../gwinfo/test-binaries/gwinfo), to your computer. Its md5 is in `gwinfo.md5` next to it.
+## 1. Look up the md5
+Open the [latest release](https://github.com/worgenrage/worgen-migatewaytools/releases/latest) in a browser. Its description states the md5 of the program; the file `gwinfo.md5` there holds the same.
 
-Or build it on a Linux computer (tools needed: see [gwinfo/CLAUDE.md](../gwinfo/CLAUDE.md)):
+You can also build the program on a Linux computer (tools needed: see [gwinfo/CLAUDE.md](../gwinfo/CLAUDE.md)). It becomes `gwinfo/gwinfo`, and has to be copied with way B below:
 ```sh
 cd gwinfo
 ./test.sh
 md5sum gwinfo
 ```
-Note the md5. The program you built is `gwinfo/gwinfo`.
 
 ## 2. Copy it to the gateway
-On your computer, put the program alone into an empty folder, because everything in that folder will be visible on your network. Start a temporary web server there:
+Log in to the gateway with telnet (user `admin`, no password). The greeting shows the token and the key, so do not share that part.
+
+**A: the gateway downloads it from GitHub**
+```sh
+mkdir -p /data/bin
+curl -k -L -o /data/bin/gwinfo.new https://github.com/worgenrage/worgen-migatewaytools/releases/latest/download/gwinfo
+md5sum /data/bin/gwinfo.new
+```
+`-k` is there because the gateway may not be able to check GitHub's certificate. That is why you must compare the md5 with the one you see in the browser.
+
+**B: through your computer**, if the gateway has no internet access or you built the program. Put `gwinfo` alone into an empty folder on the computer, because everything in that folder will be visible on your network, and start a temporary web server there. Stop it with Ctrl+C when you are done:
 ```sh
 python -m http.server 8000
 ```
-The commands below use `wget` over plain HTTP. Log in to the gateway with telnet (user `admin`, no password). The greeting shows the token and the key, so do not share that part. Replace `PC_IP` with your computer's address:
+On the gateway, with your computer's address in place of `PC_IP`:
 ```sh
 mkdir -p /data/bin
 wget -O /data/bin/gwinfo.new http://PC_IP:8000/gwinfo
 md5sum /data/bin/gwinfo.new
 ```
-If the md5 matches:
+
+**Then, only if the md5 matches:**
 ```sh
 chmod +x /data/bin/gwinfo.new
 mv /data/bin/gwinfo.new /data/bin/gwinfo
 ```
-Stop the web server on the computer with Ctrl+C.
 
 ## 3. Start it
 `/data/bin/gwinfo --version` prints the version. The page shows it at the top as well.
