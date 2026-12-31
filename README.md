@@ -1,6 +1,6 @@
 # Worgen-MiGatewayTools
 
-**A small Mi Home of your own, running on the Xiaomi Multimode Gateway itself.** Open the gateway's address in a browser and control its light, siren and alarm mode, your Xiaomi lamps and plugs, and see your thermometers and wireless buttons. No app, no cloud, no Home Assistant and no extra computer: one 216 kB file on the gateway serves the whole page.
+**A small Mi Home of your own, running on the Xiaomi Multimode Gateway itself.** Open the gateway's address in a browser and control its light, siren and alarm mode, your Xiaomi lamps and plugs, and see your thermometers and wireless buttons. Once it is set up it needs no app, no cloud, no Home Assistant and no extra computer: one 216 kB file on the gateway serves the whole page.
 
 ![Dashboard on a real gateway](docs/images/dashboard-live.jpg)
 *The dashboard on a real gateway*
@@ -29,7 +29,7 @@ The program is called `gwinfo`. It writes to flash only when you save something 
 | Settings | upload the token list, see and remove devices, backups, password |
 | Discovery | what the gateway answers, hardware inventory, live MQTT messages, Zigbee signal, connection log, network scan, downloadable report |
 
-**Status:** passes every test on a fake gateway and in a MIPS emulator. An earlier build also ran on a real gateway (LED, beeper, Zigbee, Bluetooth, logs, network scan, alarm state, night light, hardware walk, Zigbee chip, live messages). Controlling lamps, thermometer readings, the editable dashboard, uploading the device list and its encryption, button batteries and starting as a service are confirmed as well. Switching the alarm mode, counting lost Zigbee messages, listing devices by their messages, controlling a plug, restoring a backup, changing the password, and the automatic restart after a fault have **not been confirmed there yet**.
+**Status:** passes every test on a fake gateway and in a MIPS emulator. It also runs on a real gateway, where these are confirmed: LED, beeper, night light, reading the alarm mode, live button presses, logs, network scan and hardware inventory, controlling lamps, thermometer readings, the editable dashboard, uploading the device list and its encryption, button batteries and starting as a service. Switching the alarm mode, counting lost Zigbee messages, listing devices by their messages, controlling a plug, restoring a backup, changing the password, the automatic restart after a fault and automatic start at boot have **not been confirmed there yet**.
 
 ## What you need
 | | |
@@ -98,9 +98,9 @@ Other ways, if this one fails. Write their results into a text file in the form 
 |---|---|
 | `yeelink.light.color5` | on/off, brightness, white and coloured light |
 | `yeelink.light.ceiling22` | on/off, brightness, white light, night light |
-| `cuco.plug.v2eur` | on/off, power used |
-| Zigbee buttons paired with the gateway | presses, battery, signal strength |
-| Xiaomi Bluetooth thermometers with stock firmware, seen by the gateway | temperature, humidity, battery, signal strength |
+| `cuco.plug.v2eur` | on/off, power used (not yet tried on a real plug) |
+| Zigbee buttons paired with the gateway (tried: `lumi.sensor_switch`) | presses, battery, signal strength |
+| Xiaomi Bluetooth thermometers with stock firmware, added in Mi Home (tried: LYWSD02MMC) | temperature, humidity, signal strength, battery if reported. Not with the pvvx or BTHome firmware |
 
 Other devices in the list are shown on the Settings page but cannot be controlled yet.
 

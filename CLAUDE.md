@@ -5,7 +5,9 @@ Tools for a modded Xiaomi mgl03 gateway. Each module has its own folder with its
 - `gwinfo/`: web page (control, status, discovery)
 - `docs/FINDINGS.md`: detailed findings. **Read it before claiming anything about the device**, and record new results there.
 - `CHANGELOG.md`: versions of every module, newest first
+- `README.md`: for users: what it is, preparing the gateway, getting the tokens; pictures in `docs/images/`
 - `docs/INSTALL.md`: installing, starting at boot, updating, removing
+- `THIRD_PARTY.md`: code and data from others with their licences; update it when something is added
 - `tests/fake_gateway.py`: fake gateway, shared by all modules
 
 ## Language
@@ -59,7 +61,7 @@ Give the md5 with every release. The gateway cannot download from a private repo
 ```sh
 mkdir -p /data/bin && curl -k -L -o /data/bin/MODULE.new URL && md5sum /data/bin/MODULE.new
 # if the md5 matches:
-chmod +x /data/bin/MODULE.new && mv /data/bin/MODULE.new /data/bin/MODULE; killall MODULE
-nohup /data/bin/MODULE > /dev/null 2>&1 &
+chmod +x /data/bin/MODULE.new && mv /data/bin/MODULE.new /data/bin/MODULE
+/data/bin/MODULE --restart   # gwinfo 0.4.0 or later; it runs as a service, no nohup needed
 ```
 Set up automatic start (`/data/run.sh`) only after it has run stably for a few days and the user has asked for it.

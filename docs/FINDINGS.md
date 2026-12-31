@@ -61,7 +61,7 @@ Other pins in the scripts 📦: 31 resets the Bluetooth chip, 18 resets the Zigb
 ## Where files go 📦
 - **Stock programs:** the binaries are in the read-only `/bin`, and most keep their data in their own `/data/<program>/` folder (`/data/basic_app`, `/data/zigbee_gw`, `/data/mijia_automation`, `/data/central_lite`). Some files sit directly in `/data` (`passwd`, `shadow`, `ble_info`, the mod's `dropbear_*_host_key`).
 - **The mod's additions:** `/etc/profile` adds `/data/bin` to `PATH` and `/data/lib` to `LD_LIBRARY_PATH`, but only for login sessions, not for `run.sh`. `/.profile` points to `/data/.profile`.
-- **Our choice:** programs in `/data/bin/`, the password in `/data/<module>.pass`, startup from `/data/run.sh`. See [INSTALL.md](INSTALL.md).
+- **Our choice:** programs in `/data/bin/`, settings, passwords and logs in `/data/worgen-migatewaytools/`, startup from `/data/run.sh`. See [INSTALL.md](INSTALL.md).
 - `/data` is UBIFS on its own partition (mtd10), mounted with `sync`. If mounting fails, `rcS` may reformat it. `/tmp` and `/var` are in RAM.
 - `/data/miio` may be an encrypted (ecryptfs) mount, so do not put anything there.
 - `factory_reset.sh` deletes everything in `/data` except names containing `ble_info`, `mount_ok`, `passwd`, `shadow` or `hw_setting`, then restores a few stock files. `network_reset.sh` only deletes stock files.
@@ -208,7 +208,7 @@ Drops every 90 minutes almost exactly (about 5403–5408 s after each reconnecti
 
 ## Open questions
 - [x] The unlisted Xiaomi device on the network is probably a Mi Smart Clock: a device announces itself as `X04G-…`, which is that model 🌐. It runs Google Assistant and is not in the Mi Home device list.
-- [x] `gwinfo` starts on the device and uses about 0.3 MB; LED, beeper, Zigbee, Bluetooth, logs and network scan work. Long-term stability is still open.
+- [x] `gwinfo` starts on the device, also as a service (0.4.0), and uses about 0.5 MB; LED, beeper, Zigbee, Bluetooth, logs and network scan work. Long-term stability is still open.
 - [x] Local miIO does not answer on 127.0.0.1.
 - [x] The beeper sounds through the stock `miio_agent`.
 - [x] Two Bluetooth devices are paired: pid 5860 (LYWSD02MMC) and pid 1371 (LYWSD03MMC, probably an old entry, as it now runs pvvx). No Mesh devices.
@@ -216,8 +216,9 @@ Drops every 90 minutes almost exactly (about 5403–5408 s after each reconnecti
 - [x] The Zigbee chip data can be read over MQTT, except 8.0.2166.
 - [x] Switching the night light works.
 - [ ] Does switching the alarm mode work?
-- [x] Three Xiaomi lamps are on the network (the user confirmed it), one is a MiSmart LED ceiling light (450). They answer the miIO greeting, but tell their type only with their token. There are also two Tuya (Smart Life) devices, known by their maker only.
-- [ ] Can the lamps be controlled through the gateway? See "Wi-Fi devices known by the gateway".
+- [x] Four Xiaomi lamps are on the network: three `yeelink.light.color5` and one ceiling light, `yeelink.light.ceiling22`. They answer the miIO greeting, but tell their type only with their token. There are also two Tuya (Smart Life) devices, known by their maker only.
+- [x] The lamps can be controlled directly over the home network with their tokens.
+- [ ] Can the gateway's own programs control them, without our having the tokens? See "Wi-Fi devices known by the gateway".
 
 ## 1.5.7_0001 (mod 20251016) compared to 1.5.6_0001 📦
 Analysis only, based on the unpacked files and the strings in them (2026-12-30). The device runs 1.5.6.
@@ -247,3 +248,4 @@ unsquashfs -no-xattrs -d rootfs root.sqsh
 - AlexxIT/openmiio_agent, AlexxIT/XiaomiGateway3: internal protocols, device list
 - serrj-sv/lumi.gateway.mgl03: UART recovery, board photo
 - pvvx/ATC_MiThermometer: thermometer firmware
+- miot-spec.org: property numbers of the lamps and the plug

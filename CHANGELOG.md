@@ -6,7 +6,7 @@ Each module has its own version. The format follows [Keep a Changelog](https://k
 ### Changed
 - The page is called Worgen-MiGatewayTools instead of "Gateway"
 - Clearer message when the uploaded file is not a device list
-- README: what the project is and is not, screenshots, shorter installation
+- README: what the project is and is not, screenshots, only one file to copy
 
 ## gwinfo 0.4.0 - 2026-12-31
 ### Added
