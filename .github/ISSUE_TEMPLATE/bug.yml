@@ -1,0 +1,46 @@
+name: Something does not work
+description: A fault in gwinfo, or a step of the guide that fails
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **This page is public.** Please do not post tokens, keys, passwords, the greeting shown by telnet, the downloaded Discovery report or your `devices.txt`. Cover IP addresses, MAC addresses and device IDs.
+  - type: input
+    id: version
+    attributes:
+      label: gwinfo version
+      description: At the top of the page, or `/data/bin/gwinfo --version`
+      placeholder: 0.4.1
+    validations: {required: true}
+  - type: input
+    id: firmware
+    attributes:
+      label: Gateway firmware
+      description: Also at the top of the page
+      placeholder: 1.5.6_0001, mod 20231031
+    validations: {required: true}
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+      description: What did you do before it? Does it happen every time?
+    validations: {required: true}
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: The relevant lines from the System page, or the output of `/data/bin/gwinfo --status`. It holds no passwords or tokens, but it does show the IP address of your computer.
+      render: text
+  - type: input
+    id: device
+    attributes:
+      label: Device model, if it is about a device
+      placeholder: yeelink.light.color5
+  - type: checkboxes
+    id: secrets
+    attributes:
+      label: Private data
+      options:
+        - label: I have removed tokens, keys, passwords and addresses from the text and the pictures
+          required: true

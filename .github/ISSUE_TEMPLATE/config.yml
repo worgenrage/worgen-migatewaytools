@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Question or idea
+    url: https://github.com/worgenrage/worgen-migatewaytools/discussions
+    about: For everything that is not a fault
+  - name: Installation guide and troubleshooting
+    url: https://github.com/worgenrage/worgen-migatewaytools/blob/main/docs/INSTALL.md
+    about: The most common problems are listed at the end

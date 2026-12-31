@@ -1,0 +1,40 @@
+name: Support my device
+description: Ask for a lamp, plug, sensor or button that gwinfo does not know yet
+title: "Device: "
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **This page is public.** Please do not post the token or the ID of the device, only its model.
+  - type: input
+    id: model
+    attributes:
+      label: Model
+      description: The MODEL line in the token list, or the Model column on the Settings page
+      placeholder: yeelink.light.color3
+    validations: {required: true}
+  - type: input
+    id: name
+    attributes:
+      label: Name of the product
+      placeholder: Mi LED Smart Bulb
+    validations: {required: true}
+  - type: dropdown
+    id: link
+    attributes:
+      label: How is it connected?
+      options: [Wi-Fi, Zigbee through this gateway, Bluetooth through this gateway, I do not know]
+    validations: {required: true}
+  - type: textarea
+    id: want
+    attributes:
+      label: What should gwinfo show or control?
+      placeholder: on/off, brightness, power used
+    validations: {required: true}
+  - type: checkboxes
+    id: test
+    attributes:
+      label: Testing
+      options:
+        - label: I can try a test build on my own gateway
