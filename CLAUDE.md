@@ -4,6 +4,7 @@ Tools for a modded Xiaomi mgl03 gateway. Each module has its own folder with its
 
 - `gwinfo/`: web page (control, status, discovery)
 - `docs/FINDINGS.md`: detailed findings. **Read it before claiming anything about the device**, and record new results there.
+- `CHANGELOG.md`: versions of every module, newest first
 - `docs/INSTALL.md`: installing, starting at boot, updating, removing
 - `tests/fake_gateway.py`: fake gateway, shared by all modules
 
@@ -49,10 +50,10 @@ Tools for a modded Xiaomi mgl03 gateway. Each module has its own folder with its
 `flash`, `fw_update`, `run_ble_dfu.sh`, `boot_ble_dfu.sh`, `factory_test`, `factory_reset.sh`, `network_reset.sh`, `miio_restore.sh`, `recover_hk.sh`, `reinit.sh`, `scan_ble.sh`, any `reset_*` or `wifi_*`, `zigbee_reset.sh`, `ubiformat`, `ubimkvol`, `nandwrite`, `boot_ctrl` for writing. They can take the device off the network or make it unusable. The user should not update the firmware from Mi Home either.
 
 ## Secrets
-Token, `key`, `did`, `device.conf`, beaconkey, `mible_local.db`, `gwinfo.pass`, the user's IP and MAC addresses, the downloaded Discovery report: **none of these may go into the repo**, a log or a commit message. No GitHub token may go onto the gateway. Do not suggest port forwarding: telnet and MQTT run there without a password.
+Token, `key`, `did`, `device.conf`, beaconkey, `mible_local.db`, `gwinfo.pass`, `gwinfo.devices`, the `keys/` folder, the user's IP and MAC addresses, the downloaded Discovery report: **none of these may go into the repo**, a log or a commit message. No GitHub token may go onto the gateway. Do not suggest port forwarding: telnet and MQTT run there without a password.
 
 ## Getting files onto the gateway
-The user guide is `docs/INSTALL.md`; keep it up to date. Programs go to `/data/bin/`, never into the stock programs' folders.
+The user guide is `docs/INSTALL.md`; keep it up to date. Programs go to `/data/bin/`, settings and passwords of every module to `/data/worgen-migatewaytools/`, never into the stock programs' folders. Only `/data/run.sh` stays outside, because the firmware starts it.
 
 Give the md5 with every release. The gateway cannot download from a private repo; in that case the file goes through the user's computer (`python -m http.server 8000`, then `wget http://PC_IP:8000/FILE`). From a public release:
 ```sh

@@ -8,8 +8,11 @@ Only `/data` survives a reboot. The root file system is read-only, and `/tmp` is
 | Path | Content |
 |---|---|
 | `/data/bin/gwinfo` | the program; `/data/bin` is the modified firmware's own folder for extra programs and is already in the telnet `PATH` |
-| `/data/gwinfo.pass` | the password |
+| `/data/worgen-migatewaytools/gwinfo.pass` | the password |
+| `/data/worgen-migatewaytools/gwinfo.devices` | optional: names and tokens of lamps and plugs |
 | `/data/run.sh` | started by the firmware at the end of every boot, if it is executable |
+
+All settings of these tools live in `/data/worgen-migatewaytools/`. Only the programs (`/data/bin`) and `run.sh` are elsewhere, because the firmware expects them there.
 
 Do not use `/data/scripts/startup.sh`: it **replaces** the stock startup. Keep out of the stock programs' folders as well (`/data/miio`, `/data/zigbee`, `/data/conf` and so on).
 
@@ -45,12 +48,30 @@ Stop the web server on the computer with Ctrl+C.
 ## 3. Set the password
 At least 8 characters, and not one you use elsewhere. It cannot contain a `'` character when entered this way:
 ```sh
-echo 'YOUR_PASSWORD' > /data/gwinfo.pass
-chmod 600 /data/gwinfo.pass
+mkdir -p /data/worgen-migatewaytools
+chmod 700 /data/worgen-migatewaytools
+echo 'YOUR_PASSWORD' > /data/worgen-migatewaytools/gwinfo.pass
+chmod 600 /data/worgen-migatewaytools/gwinfo.pass
 ```
 The program reads the password at startup, so restart it after every change. Without this file nobody can log in.
 
+### Optional: lamps and plugs
+Supported so far: `yeelink.light.color5`, `yeelink.light.ceiling22`, `cuco.plug.v2eur`. Write one block per device into `/data/worgen-migatewaytools/gwinfo.devices`; the output of Xiaomi Cloud Tokens Extractor can be used as it is:
+```
+NAME: Bedroom lamp
+ID: 123456789
+IP: 192.168.1.50
+TOKEN: 32 hexadecimal digits
+MODEL: yeelink.light.color5
+```
+The IP address may be out of date, the program finds the device by its ID. A block with only `NAME` and `ID` gives a name to a button or thermometer. Then:
+```sh
+chmod 600 /data/worgen-migatewaytools/gwinfo.devices
+```
+Anyone on your home network can log in to the gateway with telnet and read this file. The program reads it at startup, so restart it after every change.
+
 ## 4. Try it
+`/data/bin/gwinfo --version` prints the version. The page shows it at the top as well.
 ```sh
 nohup /data/bin/gwinfo > /dev/null 2>&1 &
 ```
@@ -74,6 +95,12 @@ Check the output:
 `run.sh` needs the full path, because `/data/bin` is only in the `PATH` of telnet sessions. Nothing restarts the program if it stops; the stock `app_monitor.sh` only watches the stock programs.
 
 ## Updating
+Versions before 2026-12-31 kept the password in `/data/gwinfo.pass`. Move it once, otherwise nobody can log in:
+```sh
+mkdir -p /data/worgen-migatewaytools
+chmod 700 /data/worgen-migatewaytools
+mv /data/gwinfo.pass /data/worgen-migatewaytools/
+```
 Repeat step 2, then restart the program:
 ```sh
 killall gwinfo
@@ -85,7 +112,8 @@ The password and the automatic start stay as they are.
 ```sh
 killall gwinfo
 sed -i '/\/data\/bin\/gwinfo/d' /data/run.sh
-rm /data/bin/gwinfo /data/gwinfo.pass
+rm /data/bin/gwinfo
+rm -r /data/worgen-migatewaytools
 ```
 
 ## What survives what

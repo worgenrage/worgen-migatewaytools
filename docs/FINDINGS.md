@@ -79,11 +79,35 @@ Addresses in `miio_agent` 🌐 (openmiio_agent): 1 `basic_gw`, 2 Bluetooth, 4 Zi
 - **Zigbee chip data over MQTT** ✅ (channel 20, version `6.6.2-126.32_1.14`, transmit power 7; 8.0.2166 gave no reply): `zigbee_gw` itself asks with `{"cmd":"read","did":"lumi.0","id":N,"params":[{"res_name":"8.0.2024"}]}`: 8.0.2024 channel, 8.0.2080 version, 8.0.2012 transmit power, 8.0.2166 coordinator info. The request goes to `zigbee/recv`, the reply is `"cmd":"read_rsp"` with `results[]` on `zigbee/send`. `gwinfo` uses this.
 - **Local miIO** ✅ does not answer `gwinfo` on 127.0.0.1 (0 of 24 queries, 0 properties): UDP 54321, token in `/data/miio/device.token` (16 raw bytes), did in `/data/miio/device.conf`.
 
+### Routing in the hub 📦 (tested in the emulator, 2026-12-31)
+- `_to` is a bit mask: every program whose address is in it gets a copy. Without `_to` the message goes to the cloud connection only. `register` with a key does not give a copy of events such as `_async.ble_event`.
+- ⚠️ **Never bind an address that a stock program uses:** the later program takes all messages of the earlier one, which gets nothing even after the later one has left.
+- `silabs_ncp_bt` sends a Bluetooth reading to `homekitserver` (8) and `mijia_automation` (16) only if they registered the device, and to the cloud without `_to`.
+
+### Bluetooth readings on the way to the cloud 📦 (path tested in the emulator, not on the device ❓)
+- `miio_agent` passes cloud messages to `miio_client` over plain TCP on 127.0.0.1:54322. Listening on `lo` with a packet socket gives the readings, already decrypted, without touching any stock program. The kernel has packet sockets (the firmware ships `tcpdump`). The same connection carries keys, so everything else must be dropped and never logged.
+- Format: `_async.ble_event` with `dev.did`, `evt[].eid`, `evt[].edata` (hex, little-endian). Codes 🌐: 4100 temperature × 10, 4102 humidity × 10, 4106 battery, 4109 temperature and humidity. Newer devices such as pid 5860 📦: code = 0x4000 + service × 1024 + property: 0x4C01 temperature (float), 0x4C02 humidity, 0x4803 battery.
+- The gateway sends a reading only when enough time has passed or the value has changed enough; the rules come from the cloud.
+- `/tmp/central_service_lite.socket` is served by `central_lite`; `silabs_ncp_bt` is its client, so we cannot subscribe there.
+
+### Tokens of Wi-Fi devices on the gateway 📦 ❓
+`mijia_automation` keeps entries named `token-…` and `ip-…` in `/data/mijia_automation/db.unqlite` and asks the cloud for missing ones (`_sync.neighborDevInfo`), probably only for devices used in local rules. So the tokens may be readable on the gateway itself. On the device `grep -c token-` on this file gives 5 (2026-12-31), so such entries exist ✅; this counts lines, not devices. Only 1 distinct `token-` + 9 digits was found, and all 5 occurrences of `token-` belong to it; there is no `ip-` entry with 9 digits. So this database does not hold the tokens of the lamps, at most of one device; it may be the gateway itself ❓. Whether usable tokens are in them, and in what format, is unknown ❓.
+
+### Properties of the user's Wi-Fi devices 🌐 (miot-spec.org, not tried ❓)
+It is not known whether the lamps accept these numbered properties locally or only the older Yeelight commands (`get_prop`, `set_power`, `set_bright`, `set_ct_abx`, `set_rgb`); `gwinfo` tries both.
+
+| Model | Properties |
+|---|---|
+| `yeelink.light.color5` (3 pieces) | 2.1 on, 2.2 brightness 1–100, 2.3 colour temperature 1700–6500 K, 2.4 colour (RGB number), 2.5 mode |
+| `yeelink.light.ceiling22` | 2.1 on, 2.2 brightness 1–100, 2.3 colour temperature 2600–6100 K, 2.4 mode: 1 day, 2 night |
+| `cuco.plug.v2eur` | 2.1 on, 2.3 fault, 11.1 consumption, 11.2 power in W |
+
 ### Alarm mode and siren 📦
 Property 3.1 only sets the mode (`set_arming_state` in `basic_app`); it does not start the siren. The siren gets `start_alarm` from `basic_app`, normally when a Mi Home rule triggers the alarm. 3.22 tells whether the alarm is sounding ❓.
+Property 3.2 was 0 on 2026-12-30 and 2 on 2026-12-31, while 3.1 was 0 both times. Its meaning is unknown; it may be the last mode used (2 = away) ❓.
 
 ### Wi-Fi devices known by the gateway 📦 ❓
-`mijia_automation` keeps a "local wifi list" and can control Wi-Fi devices itself over encrypted miIO (`WLAN device control`, `msgMD5CheckAesEncThenSend`). It gets the tokens from the cloud (`_sync.neighborDevInfo`, `update_neighbor_token`). On the device its counter shows 6 local devices, while only 4 Zigbee and Bluetooth devices are paired. `miIO.get_all_lan_devices` should list them; an empty list as parameter is refused, `gwinfo` tries other forms (read-only).
+`mijia_automation` keeps a "local wifi list" and can control Wi-Fi devices itself over encrypted miIO (`WLAN device control`, `msgMD5CheckAesEncThenSend`). It gets the tokens from the cloud (`_sync.neighborDevInfo`, `update_neighbor_token`). On the device its counter shows 6 local devices, while only 4 Zigbee and Bluetooth devices are paired. `miIO.get_all_lan_devices` should list them; every form tried so far was refused with "invalid parameters" ✅: an empty list, `{}`, `{"device_list":[]}` and `""`. `miIO.get_all_rules` refused `{}` and `""` as well. The counter was still 6 on 2026-12-31. The user's account has exactly 6 other Wi-Fi devices (4 lamps, a plug, a camera), so these are probably the 6 ❓.
 
 ### Properties (siid.piid) 🌐 ❓
 | Number | Meaning |
@@ -123,7 +147,7 @@ New in `gwinfo` (❓ unless marked ✅):
 - On this chip most parts are described in the kernel by the board code, not detected electrically. A chip on I2C or a serial port without a driver does not show up; which program holds a port open (`/proc/PID/fd`) hints at what is behind it.
 - Device interrupts over 87 days: serial lines 17, 46 and 47 are in use, both `i2c_designware` lines are at 0, so I2C (HomeKit chip) was not used through interrupts.
 - Who uses what ✅: `silabs_ncp_bt` ttyS1 (Bluetooth chip), `Lumi_Z3GatewayHost` ttyS2 (Zigbee chip), `basic_gw` the buzzer, the LED and the button. ttyS0 has no user program (kernel console 🌐). Nothing holds the I2C buses or `mfi_cp` open.
-- Serial errors over 87 days ✅: Bluetooth line 7 framing errors in 1.17 GB received; Zigbee line 1351 overruns (lost bytes) in 6.3 MB received.
+- Serial errors over 87 days ✅: Bluetooth line 7 framing errors in 1.17 GB received; Zigbee line 1351 overruns (lost bytes) in 6.3 MB received. About 21 hours later the Zigbee line stood at 1387 (+36, while the average before was about 16 a day); cause unknown ❓. The Bluetooth line had no new errors.
 - The only real probe for unknown chips would be an I2C bus scan. It talks to the chips, so `gwinfo` does not do it.
 
 Further sources, not used yet ❓:
@@ -161,7 +185,7 @@ The user has two thermometers, both are in the database ✅:
 Exposes: light (brightness, colour temperature), switch, curtain, motion, contact, water, smoke and light sensors, button, security system.
 
 ## Wi-Fi ✅
-Drops every 90 minutes almost exactly (about 5403–5408 s after each reconnection) and comes back within 1–2 seconds. The kernel log says `Deauthenticated by AP` for some drops and `Roaming...` for the others, in the same rhythm. So the access point ends the connection, which points to a timer there (session or key lifetime), not to a weak signal. The group key is TKIP, so the router is in mixed WPA/WPA2 mode. WPA2 (AES only) is recommended. The setting responsible is not known yet.
+Drops every 90 minutes almost exactly (about 5403–5408 s after each reconnection) and comes back within 1–2 seconds. The kernel log says `Deauthenticated by AP` for some drops and `Roaming...` for the others, in the same rhythm. So the access point ends the connection, which points to a timer there (session or key lifetime), not to a weak signal. The group key is TKIP, so the router is in mixed WPA/WPA2 mode. WPA2 (AES only) is recommended. The setting responsible is not known yet. Unchanged on 2026-12-31.
 
 ## Open questions
 - [x] `gwinfo` starts on the device and uses about 0.3 MB; LED, beeper, Zigbee, Bluetooth, logs and network scan work. Long-term stability is still open.

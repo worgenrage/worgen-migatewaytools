@@ -11,4 +11,7 @@ gateway-report*.json
 device.conf
 device.token
 gwinfo.pass
+gwinfo.devices
 *.db
+# Tokens and keys, never commit
+keys/

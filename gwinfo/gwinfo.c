@@ -1,11 +1,16 @@
 /* gwinfo: lightweight web page for the Xiaomi mgl03 gateway. One process, one thread, never writes to flash. */
 #define _GNU_SOURCE
+#define VERSION "0.1.0" /* also add it to CHANGELOG.md */
 #include <arpa/inet.h>
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <getopt.h>
+#include <linux/filter.h>
 #include <net/if.h>
+#include <netpacket/packet.h>
+#include <net/ethernet.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -27,6 +32,7 @@
 
 typedef uint8_t u8;
 typedef uint32_t u32;
+#include "crypto.h"
 static const char *ROOT = "", *IFACE = "wlan0";
 static int MQPORT = 1883;
 
@@ -523,7 +529,8 @@ static void ble_cb(Col *c, int k, void *u) {
 	snprintf(pd, sizeof pd, "%ld", c[2].num);
 	char *nm = name_of(pd);
 	P("%s{\"mac\":", first++ ? "," : ""); J(m);
-	P(",\"pid\":%s,\"mesh\":%d,\"name\":", pd, mesh); J(nm ? nm : ""); P("}");
+	P(",\"did\":\""); if (!mesh && k > 4 && c[4].len < 24) for (int i = 0; i < c[4].len; i++) if (isalnum(c[4].s[i]) || c[4].s[i] == '.') P("%c", c[4].s[i]);
+	P("\",\"pid\":%s,\"mesh\":%d,\"name\":", pd, mesh); J(nm ? nm : ""); P("}");
 }
 static void api_ble(void) {
 	char f[256];
@@ -581,7 +588,7 @@ static void api_sys(void) {
 	char f[128];
 	double up = 0;
 	rd("/proc/uptime", b, sizeof b); up = atof(b);
-	P("{\"up\":%ld", (long)up);
+	P("{\"ver\":\"" VERSION "\",\"up\":%ld", (long)up);
 	rd("/proc/loadavg", b, sizeof b); b[strcspn(b, " \n")] = 0; P(",\"load\":"); J(b);
 	rd("/proc/meminfo", b, sizeof b);
 	long av = field(b, "MemAvailable:");
@@ -874,8 +881,354 @@ static void api_walk(void) {
 	P("}");
 }
 
+/* ---------- Wi-Fi devices: lamps and plugs, controlled over their local miIO protocol ---------- */
+#define DEVS "/data/worgen-migatewaytools/gwinfo.devices"
+static int MIPORT = 54321;
+static const u8 HELLO[32] = {0x21,0x31,0,0x20,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255}; /* miIO greeting, answered without the token */
+enum { ON, BR, CT, RGB, MODE, WATT, FAULT, NP };
+static const char *PN[NP] = {"on", "br", "ct", "rgb", "mode", "w", "fault"};
+static const struct { const char *m; int plug, ct0, ct1; u8 pr[NP][2]; } MD[] = { /* siid and piid of each property, from miot-spec.org */
+	{"yeelink.light.color5", 0, 1700, 6500, {{2,1},{2,2},{2,3},{2,4},{2,5}}},
+	{"yeelink.light.ceiling22", 0, 2600, 6100, {{2,1},{2,2},{2,3},{0,0},{2,4}}},
+	{"cuco.plug.v2eur", 1, 0, 0, {{2,1},{0,0},{0,0},{0,0},{0,0},{11,2},{2,3}}}};
+#define ND 32
+static struct Dev { char name[64], id[24], model[40]; struct in_addr ip; u8 tk[16]; int has, md, via; long dead; const char *why; } dv[ND]; /* via: 0 unknown, 1 numbered properties, 2 older Yeelight commands */
+static int ndv;
+
+static void dev_load(void) { /* "NAME: … ID: … IP: … TOKEN: … MODEL: …" lines; anything else is ignored, keys are not kept */
+	char *b = malloc(16384);
+	if (b && rd(DEVS, b, 16384) > 0) for (char *l = b, *e; *l; l = e) {
+		e = l + strcspn(l, "\n");
+		if (*e) *e++ = 0;
+		l += strspn(l, " \t");
+		char *v = strchr(l, ':');
+		if (!v) continue;
+		*v++ = 0;
+		v += strspn(v, " \t");
+		for (int n = strlen(v); n && isspace((u8)v[n - 1]);) v[--n] = 0;
+		if (!strcmp(l, "NAME")) { if (ndv == ND) break; snprintf(dv[ndv].name, sizeof dv[0].name, "%s", v); dv[ndv++].md = -1; continue; }
+		if (!ndv) continue;
+		struct Dev *d = &dv[ndv - 1];
+		if (!strcmp(l, "ID")) snprintf(d->id, sizeof d->id, "%s", v);
+		else if (!strcmp(l, "IP")) inet_aton(v, &d->ip);
+		else if (!strcmp(l, "MODEL")) {
+			snprintf(d->model, sizeof d->model, "%s", v);
+			for (int i = 0; i < (int)(sizeof MD / sizeof *MD); i++) if (!strcmp(v, MD[i].m)) d->md = i;
+		} else if (!strcmp(l, "TOKEN") && strlen(v) == 32 && strspn(v, "0123456789abcdefABCDEF") == 32) {
+			for (int i = 0; i < 16; i++) { unsigned x; sscanf(v + 2 * i, "%2x", &x); d->tk[i] = x; }
+			d->has = 1;
+		}
+	}
+	if (b) memset(b, 0, 16384);
+	free(b);
+}
+static u32 be32(const u8 *p) { return (u32)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3]; }
+static int is_dev(const struct Dev *d, const u8 *h) { return (be32(h + 8) == (u32)strtoull(d->id, 0, 10)); }
+static int dev_find(const struct Dev *want) { /* addresses change: a greeting to the whole network, every device answers with its ID */
+	static long last;
+	int s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0), one = 1;
+	struct ifreq q = {0};
+	if (s < 0) return 0;
+	snprintf(q.ifr_name, sizeof q.ifr_name, "%s", IFACE);
+	if ((last && ms_now() - last < 20000) || ioctl(s, SIOCGIFBRDADDR, &q)) { close(s); return 0; }
+	last = ms_now();
+	struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = htons(MIPORT), .sin_addr = ((struct sockaddr_in *)&q.ifr_broadaddr)->sin_addr};
+	if (!strcmp(IFACE, "lo")) a.sin_addr.s_addr = inet_addr("127.255.255.255"); /* tests */
+	setsockopt(s, SOL_SOCKET, SO_BROADCAST, &one, sizeof one);
+	sendto(s, HELLO, 32, 0, (void *)&a, sizeof a);
+	long end = last + 800, left;
+	int hit = 0;
+	while ((left = end - ms_now()) > 0) {
+		struct pollfd f = {s, POLLIN, 0};
+		u8 h[64];
+		socklen_t al = sizeof a;
+		if (poll(&f, 1, left) <= 0) break;
+		if (recvfrom(s, h, sizeof h, MSG_DONTWAIT, (void *)&a, &al) != 32 || h[0] != 0x21 || h[1] != 0x31) continue;
+		for (int i = 0; i < ndv; i++) if (dv[i].has && is_dev(&dv[i], h)) { dv[i].ip = a.sin_addr; dv[i].dead = 0; hit |= &dv[i] == want; }
+	}
+	close(s);
+	return hit;
+}
+static int wait_in(int s, void *b, int n, long end) {
+	long left = end - ms_now();
+	struct pollfd f = {s, POLLIN, 0};
+	return left > 0 && poll(&f, 1, left) > 0 ? recv(s, b, n, MSG_DONTWAIT) : -1;
+}
+static int greet(const struct Dev *d, u8 *h) { /* a connected socket if this very device is there */
+	struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = htons(MIPORT), .sin_addr = d->ip};
+	if (!d->ip.s_addr) return -1;
+	int s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+	if (s < 0) return -1;
+	if (!connect(s, (void *)&a, sizeof a)) for (int i = 0; i < 2; i++) {
+		if (send(s, HELLO, 32, 0) != 32) break;
+		if (wait_in(s, h, 64, ms_now() + 400) == 32 && h[0] == 0x21 && h[1] == 0x31 && is_dev(d, h)) return s;
+	}
+	close(s);
+	return -1;
+}
+static int miio(struct Dev *d, const char *method, const char *params) { /* like hub(): the reply is in ans; 0: result, 1: error reply, -1: none */
+	static u32 seq;
+	u8 b[1100], key[16], iv[16], x[32], h[64];
+	int s = greet(d, h), n;
+	mierr = "not reachable";
+	if (s < 0 && (!dev_find(d) || (s = greet(d, h)) < 0)) { d->dead = ms_now(); return -1; }
+	d->dead = 0;
+	md5(d->tk, 16, key);
+	memcpy(x, key, 16); memcpy(x + 16, d->tk, 16);
+	md5(x, 32, iv);
+	aes_key(key);
+	mierr = "it is there but does not accept the command, the token may be out of date";
+	for (int tries = 0; tries < 2; tries++) {
+		u32 id = (now() % 100000) * 1000 + ++seq % 1000, st = be32(h + 12) + 1 + tries;
+		n = snprintf((char *)b + 32, 1000, "{\"id\":%u,\"method\":\"%s\",\"params\":%s}", id, method, params) + 1;
+		if (n > 990) { mierr = "request too long"; break; }
+		int pad = 16 - n % 16;
+		memset(b + 32 + n, pad, pad);
+		n += pad;
+		memcpy(x, iv, 16);
+		for (int i = 0; i < n; i += 16) {
+			for (int j = 0; j < 16; j++) b[32 + i + j] ^= x[j];
+			aes_block(b + 32 + i, 0);
+			memcpy(x, b + 32 + i, 16);
+		}
+		memcpy(b, "\x21\x31\0\0\0\0\0\0", 8);
+		b[2] = (n + 32) >> 8; b[3] = n + 32;
+		memcpy(b + 4, h + 4, 8); /* unknown field and device ID, as in the greeting */
+		for (int i = 0; i < 4; i++) b[12 + i] = st >> (24 - 8 * i);
+		memcpy(b + 16, d->tk, 16);
+		md5(b, n + 32, x);
+		memcpy(b + 16, x, 16);
+		send(s, b, n + 32, 0);
+		for (long end = ms_now() + 900; (n = wait_in(s, ans, sizeof ans - 1, end)) >= 0;) {
+			u8 *r = (u8 *)ans, sum[16];
+			if (n < 48 || n % 16) continue;
+			memcpy(sum, r + 16, 16); memcpy(r + 16, d->tk, 16);
+			md5(r, n, x);
+			if (memcmp(sum, x, 16)) continue; /* not from someone who knows the token */
+			n -= 32;
+			memmove(r, r + 32, n);
+			memcpy(x, iv, 16);
+			for (int i = 0; i < n; i += 16) {
+				u8 c[16];
+				memcpy(c, r + i, 16);
+				aes_block(r + i, 1);
+				for (int j = 0; j < 16; j++) r[i + j] ^= x[j];
+				memcpy(x, c, 16);
+			}
+			pad = r[n - 1];
+			if (pad < 1 || pad > 16) continue;
+			r[n - pad] = 0;
+			for (char *q = ans; (q = strstr(q, "\"id\":"));) if ((u32)strtoul(q += 5, 0, 10) == id) {
+				close(s);
+				mierr = 0;
+				return !strstr(ans, "\"result\":");
+			}
+		}
+	}
+	close(s);
+	return -1;
+}
+static int jnum(const char *p, int *v) { /* number or true/false; 0 if there is none */
+	p += strspn(p, " \"");
+	if (!strncmp(p, "true", 4) || !strncmp(p, "on", 2)) { *v = 1; return 1; }
+	if (!strncmp(p, "false", 5) || !strncmp(p, "off", 3)) { *v = 0; return 1; }
+	if (*p != '-' && !isdigit((u8)*p)) return 0;
+	*v = atoi(p);
+	return 1;
+}
+static int obj_num(const char *o, const char *e, const char *k, int *v) { const char *p = strstr(o, k); return p && p < e && jnum(p + strlen(k), v); }
+static int dev_get(struct Dev *d, int *v, int *have) { /* 0: got at least the on/off state */
+	char p[700];
+	*have = 0;
+	if (d->via != 2) {
+		int n = 0;
+		for (int i = 0; i < NP; i++) if (MD[d->md].pr[i][0]) n += snprintf(p + n, sizeof p - n, "%s{\"did\":\"%s\",\"siid\":%d,\"piid\":%d}", n ? "," : "[", d->id, MD[d->md].pr[i][0], MD[d->md].pr[i][1]);
+		snprintf(p + n, sizeof p - n, "]");
+		int r = miio(d, "get_properties", p);
+		if (r < 0 && (d->via || d->dead || MD[d->md].plug)) return -1; /* an older lamp may leave the unknown command unanswered */
+		if (!r) for (const char *o = strstr(ans, "\"result\":"), *e; o && (o = strchr(o, '{')); o = e) {
+			int si, pi, c = 0, x;
+			if (!(e = strchr(o, '}'))) break;
+			obj_num(o, e, "\"code\":", &c);
+			if (c || !obj_num(o, e, "\"siid\":", &si) || !obj_num(o, e, "\"piid\":", &pi) || !obj_num(o, e, "\"value\":", &x)) continue;
+			for (int i = 0; i < NP; i++) if (MD[d->md].pr[i][0] == si && MD[d->md].pr[i][1] == pi) { v[i] = x; *have |= 1 << i; }
+		}
+		if (*have & 1) { d->via = 1; return 0; }
+		if (d->via || MD[d->md].plug) { mierr = "it answered, but not with its state"; return -1; }
+	}
+	int ceil = !MD[d->md].pr[RGB][0];
+	if (miio(d, "get_prop", ceil ? "[\"power\",\"bright\",\"ct\",\"active_mode\",\"nl_br\"]" : "[\"power\",\"bright\",\"ct\",\"rgb\",\"color_mode\"]")) { if (!mierr) mierr = "it answered, but not with its state"; return -1; }
+	const char *q = strstr(ans, "\"result\":");
+	int a[5] = {0}, ok = 0;
+	q = q ? strchr(q, '[') : 0;
+	for (int i = 0; q && i < 5; i++) { if (jnum(q + 1, &a[i])) ok |= 1 << i; q = strchr(q + 1, ','); }
+	if (!(ok & 1)) { mierr = "it answered, but not with its state"; return -1; }
+	d->via = 2;
+	*have = ok & 7;
+	v[ON] = a[0]; v[BR] = a[1]; v[CT] = a[2];
+	if (ceil) {
+		if (ok & 8) { v[MODE] = a[3] ? 2 : 1; *have |= 1 << MODE; if (a[3] && a[4] > 0) v[BR] = a[4]; } /* the night light has its own brightness */
+	} else {
+		if (ok & 8) { v[RGB] = a[3]; *have |= 1 << RGB; }
+		if (ok & 16) { v[MODE] = a[4] == 2 ? 2 : 1; *have |= 1 << MODE; }
+	}
+	return 0;
+}
+static void api_devs(void) { /* the token never goes out */
+	P("[");
+	for (int i = 0; i < ndv; i++) {
+		P("%s{\"i\":%d,\"name\":", i ? "," : "", i); J(dv[i].name); P(",\"id\":"); J(dv[i].id); P(",\"model\":"); J(dv[i].model);
+		int m = dv[i].has ? dv[i].md : -1;
+		if (m >= 0) P(",\"plug\":%d,\"ct\":[%d,%d],\"rgb\":%d", MD[m].plug, MD[m].ct0, MD[m].ct1, MD[m].pr[RGB][0] != 0);
+		P("}");
+	}
+	P("]");
+}
+static void api_dev(int i, int force) {
+	int v[NP], h;
+	if (i < 0 || i >= ndv || !dv[i].has || dv[i].md < 0) return;
+	struct Dev *d = &dv[i];
+	mierr = d->why;
+	int r = !force && d->dead && ms_now() - d->dead < 60000 ? -1 : dev_get(d, v, &h); /* this program does one thing at a time, so do not keep waiting for a lamp without power */
+	if (r) { if (!d->dead) d->dead = ms_now(); d->why = mierr; }
+	P("{\"ok\":%d,\"ip\":", !r); J(inet_ntoa(d->ip));
+	if (r) { P(",\"r\":"); J(mierr ? mierr : ""); }
+	else { P(",\"via\":%d", d->via); for (int k = 0; k < NP; k++) if (h >> k & 1) P(",\"%s\":%d", PN[k], v[k]); }
+	P("}");
+}
+static void do_dev(int i, int k, int v) { /* only the listed properties of the listed devices, only within their range */
+	char p[200];
+	static const int lo[] = {0, 1, 0, 1, 1}, hi[] = {1, 100, 0, 0xFFFFFF, 2};
+	if (i < 0 || i >= ndv || !dv[i].has || dv[i].md < 0 || k < 0 || k > MODE || !MD[dv[i].md].pr[k][0] || v < (k == CT ? MD[dv[i].md].ct0 : lo[k]) || v > (k == CT ? MD[dv[i].md].ct1 : hi[k])) { P("{\"ok\":0,\"r\":\"unknown action\"}"); return; }
+	struct Dev *d = &dv[i];
+	int r = 0, t[NP], h;
+	if (!d->via) r = dev_get(d, t, &h); /* which kind of command does it understand? */
+	if (!r && d->via == 1) {
+		char w[16];
+		if (k == ON) strcpy(w, v ? "true" : "false"); else snprintf(w, sizeof w, "%d", v);
+		snprintf(p, sizeof p, "[{\"did\":\"%s\",\"siid\":%d,\"piid\":%d,\"value\":%s}]", d->id, MD[d->md].pr[k][0], MD[d->md].pr[k][1], w);
+		r = miio(d, "set_properties", p);
+		int c = 0;
+		char *q = r ? 0 : strstr(ans, "\"code\":");
+		if (q) c = atoi(q + 7);
+		if (c < 0) r = 1;
+	} else if (!r) {
+		static const char *M[] = {"set_power", "set_bright", "set_ct_abx", "set_rgb", "set_power"};
+		if (k == ON) snprintf(p, sizeof p, "[\"%s\",\"smooth\",500]", v ? "on" : "off");
+		else if (k == MODE) snprintf(p, sizeof p, "[\"on\",\"smooth\",500,%d]", v == 2 && !MD[d->md].pr[RGB][0] ? 5 : 1);
+		else snprintf(p, sizeof p, "[%d,\"smooth\",500]", v);
+		r = miio(d, M[k], p);
+	}
+	P("{\"ok\":%d,\"r\":", !r); J(!r ? "" : r < 0 && mierr ? mierr : "the device refused it"); P("}");
+}
+
+/* ---------- Bluetooth readings ----------
+ * silabs_ncp_bt sends each decrypted reading through miio_agent to miio_client, over TCP on the loopback interface.
+ * We only listen to that traffic; no stock program is touched. Everything but the readings is dropped at once. */
+static int CLOUDPORT = 54322, bl = -1;
+static struct Bt { char did[24]; long t; int v[3]; long at[3]; } bt[16]; /* temperature x 10, humidity x 10, battery %; at: when, 0 = never */
+static void bt_open(void) {
+	struct sock_filter f[] = { /* TCP to the port of miio_client, not a fragment */
+		BPF_STMT(BPF_LD | BPF_B | BPF_ABS, 9), BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 6, 0, 6),
+		BPF_STMT(BPF_LD | BPF_H | BPF_ABS, 6), BPF_JUMP(BPF_JMP | BPF_JSET | BPF_K, 0x1fff, 4, 0),
+		BPF_STMT(BPF_LDX | BPF_B | BPF_MSH, 0),
+		BPF_STMT(BPF_LD | BPF_H | BPF_IND, 2), BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, CLOUDPORT, 0, 1),
+		BPF_STMT(BPF_RET | BPF_K, 0xffff), BPF_STMT(BPF_RET | BPF_K, 0)};
+	struct sock_fprog g = {sizeof f / sizeof *f, f};
+	struct sockaddr_ll a = {.sll_family = AF_PACKET, .sll_protocol = htons(ETH_P_IP), .sll_ifindex = if_nametoindex("lo")};
+	int sz = 65536;
+	if ((bl = socket(AF_PACKET, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0)) < 0) return; /* protocol 0: nothing arrives before the filter is on */
+	setsockopt(bl, SOL_SOCKET, SO_RCVBUF, &sz, sizeof sz);
+	if (setsockopt(bl, SOL_SOCKET, SO_ATTACH_FILTER, &g, sizeof g) || bind(bl, (void *)&a, sizeof a)) { close(bl); bl = -1; }
+}
+static void bt_set(const char *d, int dn, int k, int v) {
+	static const int lo[] = {-400, 0, 0}, hi[] = {1000, 1000, 100};
+	int s = 0;
+	if (dn < 1 || dn >= (int)sizeof bt[0].did || v < lo[k] || v > hi[k]) return;
+	for (int i = 0; i < (int)(sizeof bt / sizeof *bt); i++) {
+		if (!strncmp(bt[i].did, d, dn) && !bt[i].did[dn]) { s = i; goto found; }
+		if (bt[i].t < bt[s].t) s = i;
+	}
+	memset(&bt[s], 0, sizeof bt[s]);
+	memcpy(bt[s].did, d, dn);
+found:
+	bt[s].v[k] = v;
+	bt[s].t = bt[s].at[k] = now();
+}
+static int tenths(double f) { return f > -1000 && f < 1000 ? (int)(f * 10 + (f < 0 ? -.5 : .5)) : 99999; }
+static void bt_event(const char *d, int dn, int eid, const char *x, int xn) { /* little-endian values */
+	u8 b[4];
+	int n = 0;
+	for (unsigned c; n < 4 && 2 * n + 1 < xn && sscanf(x + 2 * n, "%2x", &c) == 1; n++) b[n] = c;
+	#define S16(o) (int16_t)(b[o] | b[(o) + 1] << 8)
+	u32 u = n == 4 ? b[0] | b[1] << 8 | b[2] << 16 | (u32)b[3] << 24 : 0;
+	float f;
+	memcpy(&f, &u, 4);
+	if ((eid == 0x1004 || eid == 0x100D) && n >= 2) bt_set(d, dn, 0, S16(0));
+	if (eid == 0x1006 && n >= 2) bt_set(d, dn, 1, S16(0));
+	if (eid == 0x100D && n == 4) bt_set(d, dn, 1, S16(2));
+	if ((eid == 0x100A || eid == 0x4803 || eid == 0x4C03) && n) bt_set(d, dn, 2, b[0]);
+	if (eid == 0x4C01 && n == 4) bt_set(d, dn, 0, tenths(f)); /* 0x4000 + service << 10 + property, see miot-spec.org */
+	if (eid == 0x4C02 && n == 1) bt_set(d, dn, 1, b[0] * 10);
+	if ((eid == 0x4C08 || eid == 0x4C02) && n == 4) bt_set(d, dn, 1, tenths(f));
+}
+static void bt_msg(char *m) { /* one message */
+	char *d = strstr(m, "\"did\":\"blt."), *q;
+	if (!d) return;
+	d += 7;
+	int dn = strcspn(d, "\"");
+	if (strstr(m, "\"_async.ble_event\"")) for (q = m; (q = strstr(q, "\"eid\":"));) {
+		int eid = atoi(q += 6);
+		char *n = strstr(q, "\"eid\":"), *x = strstr(q, "\"edata\":\"");
+		if (x && (!n || x < n)) bt_event(d, dn, eid, x + 9, strcspn(x + 9, "\""));
+	}
+	else if (strstr(m, "\"properties_changed\"")) for (q = m; (q = strchr(q + 1, '{'));) {
+		char *e = strchr(q, '}'), *v = strstr(q, "\"value\":"), *i = strstr(q, "\"did\":\"blt.");
+		int si, pi;
+		if (!e || !v || v > e || !i || i > e || !obj_num(q, e, "\"siid\":", &si) || !obj_num(q, e, "\"piid\":", &pi)) continue;
+		i += 7;
+		pi %= 1000;
+		dn = strcspn(i, "\"");
+		if (si == 3 && pi == 1) bt_set(i, dn, 0, tenths(atof(v + 8)));
+		if (si == 3 && pi == 2) bt_set(i, dn, 1, tenths(atof(v + 8)));
+		if (si == 2 && pi == 3) bt_set(i, dn, 2, atoi(v + 8));
+	}
+}
+static void bt_read(void) {
+	static u8 b[16384];
+	struct sockaddr_ll a;
+	socklen_t al = sizeof a;
+	int n = recvfrom(bl, b, sizeof b - 1, 0, (void *)&a, &al), h, t;
+	if (n < 40 || a.sll_pkttype == PACKET_OUTGOING) return; /* on loopback every packet is seen twice */
+	h = (b[0] & 15) * 4;
+	if (h < 20 || h + 20 > n) return;
+	t = h + (b[h + 12] >> 4) * 4;
+	if ((b[2] << 8 | b[3]) < n) n = b[2] << 8 | b[3];
+	if (t >= n) return;
+	b[n] = 0;
+	for (int i = t; i < n; i++) if (!b[i]) b[i] = ' ';
+	for (char *m = (char *)b + t, *e; m; m = e) { /* several messages may share a packet */
+		char s = 0;
+		e = strstr(m + 1, "}{");
+		if (e) { s = *++e; *e = 0; }
+		bt_msg(m);
+		if (e) *e = s;
+	}
+	memset(b, 0, n); /* other messages may hold keys */
+}
+static void api_bt(void) {
+	static const char *k[] = {"temp", "hum", "bat"};
+	int c = 0;
+	P("{\"on\":%d,\"now\":%ld,\"d\":[", bl >= 0, now());
+	for (int i = 0; i < (int)(sizeof bt / sizeof *bt); i++) if (bt[i].t) {
+		P("%s{\"did\":", c++ ? "," : ""); J(bt[i].did); P(",\"t\":%ld", bt[i].t);
+		for (int j = 0; j < 3; j++) if (bt[i].at[j]) P(",\"%s\":%d", k[j], bt[i].v[j]);
+		P("}");
+	}
+	P("]}");
+}
+
 /* ---------- network discovery ---------- */
-static const u8 HELLO[32] = {0x21,0x31,0,0x20,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255}; /* miIO greeting, other devices answer it */
 static void row(struct in_addr ip, const char *src, const char *txt, int n) {
 	P("%s[", first++ ? "," : ""); J(inet_ntoa(ip)); P(","); J(src); P(","); Jn(txt, n); P("]");
 }
@@ -1056,7 +1409,7 @@ static void act(const char *c, int v) {
 }
 
 /* ---------- login ---------- */
-#define PASS "/data/gwinfo.pass"
+#define PASS "/data/worgen-migatewaytools/gwinfo.pass"
 static char pass[128], sess[33]; /* the password is read from the file at startup; the session key lives in memory only */
 static int new_sess(void) {
 	u8 b[16];
@@ -1153,6 +1506,7 @@ static void serve(int fd, char *r) {
 	if (!logged(r)) { reply(fd, "401 Unauthorized", "text/plain", "", "", 0); return; } /* everything below requires login */
 	if (post) {
 		if (!strcmp(path, "/do/logout")) { if (new_sess()) exit(1); P("{\"ok\":1,\"r\":\"\"}"); } /* logs out every browser */
+		else if (!strcmp(path, "/do/dev")) do_dev(v, qint(u, "p"), qint(u, "x"));
 		else if (!strncmp(path, "/do/", 4)) { act(path + 4, v); boot = !strcmp(path, "/do/reboot") && v == 1; }
 	} else if (!strcmp(path, "/a/live")) api_live(v);
 	else if (!strcmp(path, "/a/sys")) api_sys();
@@ -1160,6 +1514,9 @@ static void serve(int fd, char *r) {
 	else if (!strcmp(path, "/a/procs")) api_procs();
 	else if (!strcmp(path, "/a/zb")) api_zb();
 	else if (!strcmp(path, "/a/ble")) api_ble();
+	else if (!strcmp(path, "/a/bt")) api_bt();
+	else if (!strcmp(path, "/a/devs")) api_devs();
+	else if (!strcmp(path, "/a/dev")) api_dev(v, qint(u, "f") == 1);
 	else if (!strcmp(path, "/a/ctl")) api_ctl();
 	else if (!strcmp(path, "/a/hw")) api_hw();
 	else if (!strcmp(path, "/a/walk")) api_walk();
@@ -1182,11 +1539,15 @@ static struct { int fd, n; long t; char b[2048]; } cl[NC];
 
 int main(int ac, char **av) {
 	int port = 8090, o;
-	while ((o = getopt(ac, av, "p:r:i:q:")) != -1) {
+	static const struct option lo[] = {{"version", no_argument, 0, 'v'}, {0}};
+	while ((o = getopt_long(ac, av, "p:r:i:q:m:c:v", lo, 0)) != -1) {
+		if (o == 'v') { puts("gwinfo " VERSION); return 0; }
 		if (o == 'p') port = atoi(optarg);
 		else if (o == 'r') ROOT = optarg;
 		else if (o == 'i') IFACE = optarg;
 		else if (o == 'q') MQPORT = atoi(optarg);
+		else if (o == 'm') MIPORT = atoi(optarg);
+		else if (o == 'c') CLOUDPORT = atoi(optarg);
 		else return 2;
 	}
 	signal(SIGPIPE, SIG_IGN);
@@ -1194,20 +1555,24 @@ int main(int ac, char **av) {
 	int pn = rd(PASS, pass, sizeof pass);
 	pass[strcspn(pass, "\r\n")] = 0;
 	if (pn >= (int)sizeof pass - 1 || strlen(pass) < 8) *pass = 0; /* missing, too short or too long: nobody can log in */
+	dev_load();
+	bt_open();
 	int s = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0), one = 1;
 	setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
 	struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = htons(port)};
 	if (bind(s, (void *)&a, sizeof a) || listen(s, 8)) { perror("bind"); return 1; }
 	for (int i = 0; i < NC; i++) cl[i].fd = -1;
 	for (;;) {
-		struct pollfd f[2 + NC];
+		struct pollfd f[3 + NC];
 		mq_tick();
 		int busy = 0;
 		f[0] = (struct pollfd){s, POLLIN, 0};
 		f[1] = (struct pollfd){mq, POLLIN, 0};
 		for (int i = 0; i < NC; i++) { f[2 + i] = (struct pollfd){cl[i].fd, POLLIN, 0}; busy |= cl[i].fd >= 0; }
+		f[2 + NC] = (struct pollfd){bl, POLLIN, 0};
 		int w = busy ? 2000 : mq < 0 || sniff ? 5000 : 30000;
-		if (poll(f, 2 + NC, w) < 0) continue;
+		if (poll(f, 3 + NC, w) < 0) continue;
+		if (bl >= 0 && f[2 + NC].revents) bt_read();
 		if (mq >= 0 && f[1].fd == mq && f[1].revents) mq_read();
 		for (int i = 0; i < NC; i++) {
 			if (cl[i].fd < 0) continue;
