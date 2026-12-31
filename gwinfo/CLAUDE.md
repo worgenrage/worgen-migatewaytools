@@ -34,7 +34,7 @@ All four must pass before a release. `gwinfo` and the tests must never change th
 ## Version
 The version is `VERSION` in `gwinfo.c`, nowhere else; the page and `--version` take it from there. Raise it with every build the user gets, and describe the change in `/CHANGELOG.md` (the test checks that the entry exists). Semantic versioning; before 1.0.0 a new feature raises the middle number, a fix the last one.
 
-A version for others gets a GitHub release: tag `gwinfo-VERSION`, files `gwinfo`, `gwinfo.md5`, `gwinfo.map`, `LICENSE`, `THIRD_PARTY.md`; the md5 and the changes in the description. The links use `releases/latest/download/gwinfo`, so the file name must stay the same.
+A version for others gets a GitHub release: tag `gwinfo-VERSION`, files `gwinfo`, `gwinfo.md5`, `gwinfo.map`, `LICENSE`, `THIRD_PARTY.md`, and `gwinfo-VERSION.zip` (program, md5, `INSTALL.md` with absolute links, `run.sh`, licences); the md5 and the changes in the description. The links use `releases/latest/download/gwinfo`, so the file name must stay the same.
 
 ## Principles, do not break these
 - Writes to flash only when the user saves something (layout, device list, password), once when it converts the files of an older version, and to the log. Always `stage()` then `commit()`: the old file stays until the new one is complete. What was last heard from thermometers and buttons goes to `/tmp/gwinfo.bt` and `/tmp/gwinfo.zb`, which is memory.
