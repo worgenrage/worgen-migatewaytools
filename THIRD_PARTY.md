@@ -1,6 +1,6 @@
 # Third-party code and data
 
-What this repository and the program built from it (`gwinfo/test-binaries/gwinfo`) contain from others, with the notices their licences ask for. Pass this file on together with the program.
+The project itself is under the MIT License, see [LICENSE](LICENSE). This file lists what this repository and the program built from it (`gwinfo/test-binaries/gwinfo`) contain from others, with the notices their licences ask for. Pass this file on together with the program.
 
 | Part | Where | Licence |
 |---|---|---|
@@ -9,6 +9,8 @@ What this repository and the program built from it (`gwinfo/test-binaries/gwinfo
 | [musl](https://musl.libc.org), © 2005-2020 Rich Felker, et al. | only in the program (C library) | MIT |
 | [Zig](https://ziglang.org) runtime library, © Zig contributors | only in the program (added by the compiler) | MIT |
 | Maker names by MAC address from the public [IEEE list](https://standards-oui.ieee.org/) | `gwinfo/vendors.h`, made by `gwinfo/vendors.py`; in the program | public registry data |
+
+`gwinfo/crypto.h` (MD5 and AES-128) is part of this project: a small implementation of the published algorithms, not taken from a library.
 
 No part of the Xiaomi firmware, of zvldz's modified firmware or of the token tools is included. They are only linked to.
 

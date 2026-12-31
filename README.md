@@ -133,6 +133,7 @@ Other devices in the list are shown on the Settings page but cannot be controlle
 - [docs/INSTALL.md](docs/INSTALL.md): installing, starting at boot, updating, removing, troubleshooting
 - [docs/FINDINGS.md](docs/FINDINGS.md): everything we know about the device so far
 - [gwinfo/CLAUDE.md](gwinfo/CLAUDE.md): how the program works, its API, building and testing
+- [LICENSE](LICENSE): MIT
 - [THIRD_PARTY.md](THIRD_PARTY.md): code and data from others, with their licences
 - [gwinfo/](gwinfo/): the source code
 - [tests/](tests/): a fake gateway for testing without the real device
@@ -150,6 +151,9 @@ Not included, but this project builds on them or refers to them:
 - [Xiaomi Cloud Tokens Extractor](https://github.com/PiotrMachowski/Xiaomi-cloud-tokens-extractor) by Piotr Machowski: getting the tokens
 - [python-miio](https://github.com/rytilahti/python-miio): another way to get the tokens
 - [lumi.gateway.mgl03](https://github.com/serrj-sv/lumi.gateway.mgl03) by serrj-sv: hardware documents and recovery
+
+## Licence
+Open source under the [MIT License](LICENSE): you may use, change and share it, also commercially, as long as the copyright notice stays with it. The parts from others keep their own licences, all of them compatible with this; see [THIRD_PARTY.md](THIRD_PARTY.md) and pass both files on with the program.
 
 ## Disclaimer
 Unofficial project, not affiliated with Xiaomi, Aqara or the authors above. Xiaomi, Mi Home, Yeelight and Aqara are trademarks of their owners. Use at your own risk.
