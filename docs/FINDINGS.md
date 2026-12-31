@@ -84,7 +84,7 @@ Addresses in `miio_agent` 🌐 (openmiio_agent): 1 `basic_gw`, 2 Bluetooth, 4 Zi
 - ⚠️ **Never bind an address that a stock program uses:** the later program takes all messages of the earlier one, which gets nothing even after the later one has left.
 - `silabs_ncp_bt` sends a Bluetooth reading to `homekitserver` (8) and `mijia_automation` (16) only if they registered the device, and to the cloud without `_to`.
 
-### Bluetooth readings on the way to the cloud 📦 (path tested in the emulator, not on the device ❓)
+### Bluetooth readings on the way to the cloud ✅ (works on the device, 2026-12-31: one thermometer gives temperature and humidity, each arriving separately)
 - `miio_agent` passes cloud messages to `miio_client` over plain TCP on 127.0.0.1:54322. Listening on `lo` with a packet socket gives the readings, already decrypted, without touching any stock program. The kernel has packet sockets (the firmware ships `tcpdump`). The same connection carries keys, so everything else must be dropped and never logged.
 - Format: `_async.ble_event` with `dev.did`, `evt[].eid`, `evt[].edata` (hex, little-endian). Codes 🌐: 4100 temperature × 10, 4102 humidity × 10, 4106 battery, 4109 temperature and humidity. Newer devices such as pid 5860 📦: code = 0x4000 + service × 1024 + property: 0x4C01 temperature (float), 0x4C02 humidity, 0x4803 battery.
 - The gateway sends a reading only when enough time has passed or the value has changed enough; the rules come from the cloud.
@@ -93,7 +93,7 @@ Addresses in `miio_agent` 🌐 (openmiio_agent): 1 `basic_gw`, 2 Bluetooth, 4 Zi
 ### Tokens of Wi-Fi devices on the gateway 📦 ❓
 `mijia_automation` keeps entries named `token-…` and `ip-…` in `/data/mijia_automation/db.unqlite` and asks the cloud for missing ones (`_sync.neighborDevInfo`), probably only for devices used in local rules. So the tokens may be readable on the gateway itself. On the device `grep -c token-` on this file gives 5 (2026-12-31), so such entries exist ✅; this counts lines, not devices. Only 1 distinct `token-` + 9 digits was found, and all 5 occurrences of `token-` belong to it; there is no `ip-` entry with 9 digits. So this database does not hold the tokens of the lamps, at most of one device; it may be the gateway itself ❓. Whether usable tokens are in them, and in what format, is unknown ❓.
 
-### Properties of the user's Wi-Fi devices 🌐 (miot-spec.org, not tried ❓)
+### Properties of the user's Wi-Fi devices 🌐 (miot-spec.org; controlling the lamps works ✅ 2026-12-31, the plug was offline ❓)
 It is not known whether the lamps accept these numbered properties locally or only the older Yeelight commands (`get_prop`, `set_power`, `set_bright`, `set_ct_abx`, `set_rgb`); `gwinfo` tries both.
 
 | Model | Properties |
@@ -188,6 +188,7 @@ Exposes: light (brightness, colour temperature), switch, curtain, motion, contac
 Drops every 90 minutes almost exactly (about 5403–5408 s after each reconnection) and comes back within 1–2 seconds. The kernel log says `Deauthenticated by AP` for some drops and `Roaming...` for the others, in the same rhythm. So the access point ends the connection, which points to a timer there (session or key lifetime), not to a weak signal. The group key is TKIP, so the router is in mixed WPA/WPA2 mode. WPA2 (AES only) is recommended. The setting responsible is not known yet. Unchanged on 2026-12-31.
 
 ## Open questions
+- [x] The unlisted Xiaomi device on the network is probably a Mi Smart Clock: a device announces itself as `X04G-…`, which is that model 🌐. It runs Google Assistant and is not in the Mi Home device list.
 - [x] `gwinfo` starts on the device and uses about 0.3 MB; LED, beeper, Zigbee, Bluetooth, logs and network scan work. Long-term stability is still open.
 - [x] Local miIO does not answer on 127.0.0.1.
 - [x] The beeper sounds through the stock `miio_agent`.

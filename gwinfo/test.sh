@@ -106,12 +106,21 @@ ck "no power" "$(curl -s -m 20 "$U/a/dev?v=3" | j "d['ok'],d['r']")" "0 not reac
 ck "wrong token" "$(curl -s -m 20 "$U/a/dev?v=4" | j "d['ok'],'token' in d['r']")" "0 True"
 t0=$(date +%s%N); ck "wrong token is not retried at once" "$(curl -s -m 20 "$U/a/dev?v=4" | j "d['ok'],'token' in d['r']") $(( ($(date +%s%N) - t0) / 1000000 < 700 ))" "0 True 1"
 ck "not controllable" "$(st -H "Cookie: gw=$K" "$U/a/dev?v=5")$(st -H "Cookie: gw=$K" "$U/a/dev?v=7")$(st -H "Cookie: gw=$K" "$U/a/dev?v=99")" 404404404
-ck "lamp control" "$(sd 0 0 0)$(sd 0 1 35)$(sd 0 2 2700)$(sd 0 3 255) $(dv 0)" "1111 1 0 35 2700 255 2 - 1"
+ck "lamp control" "$(sd 0 0 0)$(sd 0 1 35)$(sd 0 2 2700)$(sd 0 3 255) $(dv 0)" "1111 1 0 35 2700 255 1 - 1"
 ck "older lamp control" "$(sd 1 1 20)$(sd 1 2 5000)$(sd 1 4 2) $(dv 1)" "111 1 1 7 5000 - 2 - 2"
 ck "older lamp off" "$(sd 1 0 0) $(dv 1)" "1 1 0 20 5000 - 1 - 2"
 ck "plug control" "$(sd 2 0 0) $(dv 2)" "1 1 0 - - - - 743 1"
 ck "wrong values refused" "$(sd 0 1 0)$(sd 0 1 101)$(sd 0 2 1000)$(sd 0 9 1)$(sd 2 1 50)$(sd 1 3 5)$(sd 7 0 1)$(sd 99 0 1)$(sd 0 5 1)" 000000000
 ck "device control needs the header" "$(st -X POST -H "Cookie: gw=$K" "$U/do/dev?v=0&p=0&x=1")" 403
+# the layout: saved, given back, not rewritten when it is the same; anything but plain names is refused
+lay() { curl -s -m 9 -X POST -H 'X-Gw: 1' --data-binary "$1" "$U/do/layout" | j "d['ok']"; }
+F=$R/data/worgen-migatewaytools/gwinfo.layout; rm -f $F; L='{"g":["plugs"],"o":{"lights":["dev201"]},"h":["blt.3.0"]}'
+big=$(python3 -c "print('{\"g\":['+','.join('\"dev%09d\"'%i for i in range(350))+']}')")
+ck "layout" "$(curl -s "$U/a/layout")$(lay "$L")$(curl -s "$U/a/layout") $(stat -c %a $F)" "{}1$L 600"
+i=$(stat -c %i $F); ck "same layout is not written again" "$(lay "$L")$([ $(stat -c %i $F) = $i ] && echo same)" 1same
+ck "wrong layouts refused" "$(lay '{"g":["<b>"]}')$(lay 'x')$(lay '')$(lay "$big$big")$(curl -s "$U/a/layout")" "0000$L"
+ck "long layout" "$(lay "$big")$([ "$(curl -s "$U/a/layout")" = "$big" ] && echo same)" 1same
+ck "layout needs login and the header" "$(st -X POST -H 'X-Gw: 1' --data-binary "$L" "$U/do/layout")$(st -X POST -H "Cookie: gw=$K" --data-binary "$L" "$U/do/layout")" 401403; rm -f $F
 # Bluetooth readings on their way to the cloud client: old and new event codes, two in one packet, properties, then nonsense that must be dropped
 E() { printf '{"method":"_async.ble_event","params":{"dev":{"did":"%s","mac":"AA","pdid":1},"evt":[{"eid":%s,"edata":"%s"}],"frmCnt":1,"gwts":1},"id":1}' "$@"; }
 exec 7>/dev/tcp/127.0.0.1/$CP

@@ -1,6 +1,6 @@
-/* gwinfo: lightweight web page for the Xiaomi mgl03 gateway. One process, one thread, never writes to flash. */
+/* gwinfo: lightweight web page for the Xiaomi mgl03 gateway. One process, one thread. Writes to flash only when the user saves the layout. */
 #define _GNU_SOURCE
-#define VERSION "0.1.0" /* also add it to CHANGELOG.md */
+#define VERSION "0.2.0" /* also add it to CHANGELOG.md */
 #include <arpa/inet.h>
 #include <ctype.h>
 #include <dirent.h>
@@ -1408,6 +1408,36 @@ static void act(const char *c, int v) {
 	} else P("{\"ok\":0,\"r\":\"unknown action\"}");
 }
 
+/* ---------- layout of the dashboard: the only file this program writes ---------- */
+#define LAYOUT "/data/worgen-migatewaytools/gwinfo.layout"
+enum { LAYMAX = 6000 };
+static int lay_ok(const char *b, int n) { /* a JSON object of plain names; it goes back to the browser as it is */
+	return n > 1 && n < LAYMAX && b[0] == '{' && b[n - 1] == '}' && (int)strspn(b, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.:-{}[]\",") == n;
+}
+static void api_layout(void) {
+	char b[LAYMAX + 1];
+	int n = rd(LAYOUT, b, sizeof b);
+	P("%s", lay_ok(b, n) ? b : "{}");
+}
+static void do_layout(int fd, const char *r, const char *body) { /* r: headers, body: what has arrived of it so far */
+	char b[LAYMAX + 1], old[LAYMAX + 1], f[256], t[256];
+	const char *c = strcasestr(r, "\r\ncontent-length:");
+	int want = c ? atoi(c + 17) : 0, n = strlen(body), k;
+	if (want < 2 || want >= LAYMAX || n > want) { P("{\"ok\":0,\"r\":\"wrong size\"}"); return; }
+	memcpy(b, body, n);
+	for (long end = ms_now() + 2000; n < want && (k = wait_in(fd, b + n, want - n, end)) > 0;) n += k;
+	b[n] = 0;
+	if (n != want || !lay_ok(b, n)) { P("{\"ok\":0,\"r\":\"not a layout\"}"); return; }
+	if (rd(LAYOUT, old, sizeof old) == n && !memcmp(old, b, n)) { P("{\"ok\":1,\"r\":\"\"}"); return; } /* spare the flash */
+	snprintf(f, sizeof f, "%s%s", ROOT, LAYOUT);
+	snprintf(t, sizeof t, "%s%s.new", ROOT, LAYOUT);
+	int o = open(t, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600), ok = o >= 0 && write(o, b, n) == n && !fsync(o);
+	if (o >= 0) close(o);
+	if (ok) ok = !rename(t, f); /* the old one stays until the new one is complete */
+	else if (o >= 0) unlink(t);
+	P("{\"ok\":%d,\"r\":\"%s\"}", ok, ok ? "" : "cannot write the file");
+}
+
 /* ---------- login ---------- */
 #define PASS "/data/worgen-migatewaytools/gwinfo.pass"
 static char pass[128], sess[33]; /* the password is read from the file at startup; the session key lives in memory only */
@@ -1506,6 +1536,7 @@ static void serve(int fd, char *r) {
 	if (!logged(r)) { reply(fd, "401 Unauthorized", "text/plain", "", "", 0); return; } /* everything below requires login */
 	if (post) {
 		if (!strcmp(path, "/do/logout")) { if (new_sess()) exit(1); P("{\"ok\":1,\"r\":\"\"}"); } /* logs out every browser */
+		else if (!strcmp(path, "/do/layout")) do_layout(fd, r, end + 4);
 		else if (!strcmp(path, "/do/dev")) do_dev(v, qint(u, "p"), qint(u, "x"));
 		else if (!strncmp(path, "/do/", 4)) { act(path + 4, v); boot = !strcmp(path, "/do/reboot") && v == 1; }
 	} else if (!strcmp(path, "/a/live")) api_live(v);
@@ -1514,6 +1545,7 @@ static void serve(int fd, char *r) {
 	else if (!strcmp(path, "/a/procs")) api_procs();
 	else if (!strcmp(path, "/a/zb")) api_zb();
 	else if (!strcmp(path, "/a/ble")) api_ble();
+	else if (!strcmp(path, "/a/layout")) api_layout();
 	else if (!strcmp(path, "/a/bt")) api_bt();
 	else if (!strcmp(path, "/a/devs")) api_devs();
 	else if (!strcmp(path, "/a/dev")) api_dev(v, qint(u, "f") == 1);

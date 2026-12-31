@@ -2,6 +2,19 @@
 
 Each module has its own version. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), the numbers follow [Semantic Versioning](https://semver.org/).
 
+## gwinfo 0.2.0 - 2026-12-31
+### Added
+- Edit mode on the dashboard: move cards and whole groups with a mouse, a finger or the arrow buttons, and hide or show cards. The layout is saved in `/data/worgen-migatewaytools/gwinfo.layout`, so every browser shows the same
+- The icon of a lamp shows the colour of its light
+
+### Changed
+- Wider dashboard with groups: lights, plugs, sensors, buttons, and the gateway's own controls beside them
+- Devices that cannot be reached are smaller and go to the end of their group; a group with none reachable goes last
+
+### Fixed
+- A lamp in white mode no longer shows its last colour as if it were in use
+- Autodiscovery names the Mi Smart Clock and no longer suggests that Google Cast devices can be controlled with a Mi Home key
+
 ## gwinfo 0.1.0 - 2026-12-31
 First numbered version. It passes every test on a fake gateway and in a MIPS emulator. What has been confirmed on a real gateway is listed in [gwinfo/CLAUDE.md](gwinfo/CLAUDE.md).
 

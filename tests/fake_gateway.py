@@ -82,7 +82,9 @@ def lamp(i):
         elif m == "get_properties": r = [{**x, "code": 0, "value": st[x["siid"], x["piid"]]} if (x["siid"], x["piid"]) in st else {**x, "code": -4001} for x in p]
         elif m == "set_properties":
             r = []
-            for x in p: st[x["siid"], x["piid"]] = x.pop("value"); r.append({**x, "code": 0})
+            for x in p:
+                st[x["siid"], x["piid"]] = x.pop("value"); r.append({**x, "code": 0})
+                if x["piid"] in (3, 4) and (2, 5) in st: st[2, 5] = 5 - x["piid"]  # white light: mode 2, colour: mode 1
         o = {"id": q["id"], "result": r} if r else {"id": q["id"], "error": {"code": -32601, "message": "method not found"}}
         o = json.dumps(o, separators=(",", ":")).encode(); k = 16 - len(o) % 16; o = crypt(o + bytes([k]) * k, True); h = head(len(o) + 32)
         s.sendto(b"\x21\x31\0\x30" + bytes(12) + b"forged checksum!" + bytes(16), a)  # must be ignored

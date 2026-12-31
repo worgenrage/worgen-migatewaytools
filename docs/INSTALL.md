@@ -10,6 +10,7 @@ Only `/data` survives a reboot. The root file system is read-only, and `/tmp` is
 | `/data/bin/gwinfo` | the program; `/data/bin` is the modified firmware's own folder for extra programs and is already in the telnet `PATH` |
 | `/data/worgen-migatewaytools/gwinfo.pass` | the password |
 | `/data/worgen-migatewaytools/gwinfo.devices` | optional: names and tokens of lamps and plugs |
+| `/data/worgen-migatewaytools/gwinfo.layout` | written by the program when you change the dashboard; delete it to get the original layout back |
 | `/data/run.sh` | started by the firmware at the end of every boot, if it is executable |
 
 All settings of these tools live in `/data/worgen-migatewaytools/`. Only the programs (`/data/bin`) and `run.sh` are elsewhere, because the firmware expects them there.

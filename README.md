@@ -8,7 +8,7 @@ Small tools for the Xiaomi Multimode Gateway (`lumi.gateway.mgl03`) running modi
 
 ## gwinfo
 
-One static binary of about 215 kB with the web page built in. It needs nothing else on the gateway and never writes to flash.
+One static binary of about 215 kB with the web page built in. It needs nothing else on the gateway and writes to flash only when you save a changed dashboard layout.
 
 | Tab | What it does |
 |---|---|

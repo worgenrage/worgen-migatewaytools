@@ -2,7 +2,7 @@
 
 Lightweight web page for the gateway, on port 8090 by default. Shared knowledge and prohibitions are in the main `CLAUDE.md`.
 
-**Status:** builds up to 7933071 ran on the real device: LED, beeper, Zigbee, Bluetooth, logs, network scan, reading properties through the internal hub the hardware walk, asking the Zigbee chip, the serial error counters, switching the night light and live messages are confirmed. Switching the alarm mode, counting lost messages and listing devices by their messages **have not been confirmed on the device yet**, and neither have the lamps, the plug and the Bluetooth readings. The dashboard and autodiscovery ran on the device on 2026-12-31.
+**Status:** builds up to 7933071 ran on the real device: LED, beeper, Zigbee, Bluetooth, logs, network scan, reading properties through the internal hub the hardware walk, asking the Zigbee chip, the serial error counters, switching the night light and live messages are confirmed. Switching the alarm mode, counting lost messages and listing devices by their messages **have not been confirmed on the device yet**, and neither has the plug (it was offline). Controlling the lamps and the readings of one Bluetooth thermometer are confirmed (2026-12-31). The dashboard and autodiscovery ran on the device on 2026-12-31.
 
 ## Files
 - `gwinfo.c`: the whole program, one thread, one process, `poll()`
@@ -28,7 +28,7 @@ Both must pass before a release. `gwinfo` and the tests must never change the ma
 The version is `VERSION` in `gwinfo.c`, nowhere else; the page and `--version` take it from there. Raise it with every build the user gets, and describe the change in `/CHANGELOG.md` (the test checks that the entry exists). Semantic versioning; before 1.0.0 a new feature raises the middle number, a fix the last one.
 
 ## Principles, do not break these
-- Never writes to flash.
+- Writes to flash only when the user saves a changed layout (`do_layout()`): one file, `gwinfo.layout`, replaced in one step. Nothing else may write.
 - **Password:** read at startup from the first line of `/data/worgen-migatewaytools/gwinfo.pass` (8–126 bytes); it never goes into the code or the repo. Without that file nobody can log in. Without login only the start page and `/do/login` are available.
 - The session key lives in memory only, so a restart requires a new login. After a wrong password there is a 2-second wait.
 - Masking: by field name (`mask()`) and by appearance (`shape()`: long hex or base64). `t=1` also returns the original, but only the masked version may go into the downloaded report.
@@ -47,7 +47,8 @@ The version is `VERSION` in `gwinfo.c`, nowhere else; the page and `--version` t
 - Siren: at most 1 second per click. Changing the alarm mode and restarting ask for confirmation.
 
 ## Look of the page
-Three tabs. **Dashboard:** only what is proven to work (the part answered with a value, or the device is on the gateway's own list). **Discovery:** autodiscovery sorts everything into works / found but not usable here / no answer; the switches (kept in the browser only) decide what the dashboard shows; the single tests are under "Detailed tests". **System:** status.
+Three tabs. **Dashboard:** only what is proven to work (the part answered with a value, or the device is on the gateway's own list). **Discovery:** autodiscovery sorts everything into works / found but not usable here / no answer; the switches decide what the dashboard shows; the single tests are under "Detailed tests". **System:** status.
+The dashboard has the gateway and its own controls on the left (from 1100 px) and the groups lights, plugs, sensors and buttons on the right. What cannot be used right now is drawn smaller and goes last. Edit mode changes order and visibility; both are saved on the gateway. Every card goes through `card()` and `put()`.
 The gateway on the dashboard lights its surroundings in the real LED colour; that is the only showpiece, keep the rest quiet. After setting something, ask the gateway again and say whether it really changed. No outside fonts, images or scripts. Check changes in light and dark mode and at 375 px width.
 
 ## API
@@ -56,6 +57,7 @@ The gateway on the dashboard lights its surroundings in the real LED colour; tha
 | `GET /a/sys`, `/a/wifi`, `/a/procs` | system (with the LED state read back from the pins, -1 if unknown), Wi-Fi, processes |
 | `GET /a/zb`, `/a/ble` | Zigbee devices; Bluetooth and Mesh devices |
 | `GET /a/bt` | last Bluetooth readings since startup: temperature and humidity × 10, battery % |
+| `GET /a/layout`, `POST /do/layout` (JSON body) | order of groups and cards, hidden cards |
 | `GET /a/devs`, `/a/dev?v=I` | configured devices without tokens; state of one (`f=1`: ask even if it did not answer a moment ago) |
 | `GET /a/live?v=N` | Zigbee events after number N |
 | `GET /a/ctl` | alarm mode, delay, duration and volume of every mode, whether the alarm is sounding, night light |

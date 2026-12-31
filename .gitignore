@@ -12,6 +12,7 @@ device.conf
 device.token
 gwinfo.pass
 gwinfo.devices
+gwinfo.layout*
 *.db
 # Tokens and keys, never commit
 keys/
