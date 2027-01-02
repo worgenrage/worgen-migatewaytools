@@ -1,39 +1,20 @@
 # Installing on the gateway
 
-The commands use `gwinfo`. They were checked against the gateway's own BusyBox in an emulator, and `gwinfo` has run on a real gateway. Running as a service (`-d`) works there too; automatic start at boot has not been tried on a real gateway yet.
+**Before you begin:** the gateway must be a `lumi.gateway.mgl03` with zvldz's modified firmware. [Can I install it?](../README.md#can-i-install-it) tells how to check, [Preparing the gateway](../README.md#preparing-the-gateway) how to get there.
 
-## Where things go
-You copy **one file**, `/data/bin/gwinfo`. Only the folder `/data/bin` has to be created for it, the command in step 2 does that. The program creates `/data/worgen-migatewaytools/` and everything in it when it needs them.
+You copy **one file**, `/data/bin/gwinfo`; the program creates the rest itself ([where things go](#where-things-go)). The commands were checked against the gateway's own BusyBox in an emulator, and `gwinfo` has run on a real gateway. Running as a service (`-d`) works there too; automatic start at boot has not been tried on a real gateway yet.
 
-Only `/data` survives a reboot. The root file system is read-only, and `/tmp` is in memory.
+## 1. Log in to the gateway
+1. **Find its IP address:** in the device list of your router, or in Mi Home, where it is rather hidden: open the gateway, tap **…** in the upper right corner, then **Additional settings** → **Network info**. The names may differ a little between versions of the app. Reserve the address for the gateway in the router, so that it does not change.
+2. **Connect with telnet**, port 23:
+   - Windows: [PuTTY](https://www.chiark.greenend.org.uk/~sgtatham/putty/latest.html), connection type **Telnet** (not SSH)
+   - Linux, macOS: `telnet GATEWAY_IP`; the `telnet` program may have to be installed first
+3. **Log in** as `admin`, no password.
 
-| Path | Content |
-|---|---|
-| `/data/bin/gwinfo` | the program; `/data/bin` is the modified firmware's own folder for extra programs and is already in the telnet `PATH` |
-| `/data/worgen-migatewaytools/gwinfo.pass` | the encryption key, locked with your password; the password itself is not in it |
-| `/data/worgen-migatewaytools/gwinfo.devices` | names and tokens of your devices, encrypted; `.bak1` to `.bak5` are the backups, `.bak1` is the newest |
-| `/data/worgen-migatewaytools/gwinfo.layout` | written by the program when you change the dashboard; delete it to get the original layout back |
-| `/data/worgen-migatewaytools/gwinfo.log` | what the program did and why it stopped, at most 64 kB; the one before it is `gwinfo.log.1` |
-| `/data/worgen-migatewaytools/history/` | readings and events, at most 5 MB unless you change it in Settings; not encrypted. `devices` lists the IDs of the devices |
-| `/data/worgen-migatewaytools/gwinfo.history` | what is kept in the history and how much; written when you change it |
-| `/data/run.sh` | started by the firmware at the end of every boot, if it is executable |
+The greeting shows `FIRMWARE` with the version and the mod number, for example `1.5.6_0001 #20231031`, and the gateway's own IP address. It shows the token and the key as well, so do not share that part.
 
-All settings live in `/data/worgen-migatewaytools/`. Only the program (`/data/bin`) and `run.sh` are elsewhere, because the firmware expects them there.
-
-Do not use `/data/scripts/startup.sh`: it **replaces** the stock startup. Keep out of the stock programs' folders as well (`/data/miio`, `/data/zigbee`, `/data/conf` and so on).
-
-## 1. Look up the md5
-Open the [latest release](https://github.com/worgenrage/worgen-migatewaytools/releases/latest) in a browser. Its description states the md5 of the program; the file `gwinfo.md5` there holds the same.
-
-You can also build the program on a Linux computer (tools needed: see [gwinfo/CLAUDE.md](../gwinfo/CLAUDE.md)). It becomes `gwinfo/gwinfo`, and has to be copied with way B below:
-```sh
-cd gwinfo
-./test.sh
-md5sum gwinfo
-```
-
-## 2. Copy it to the gateway
-Log in to the gateway with telnet (user `admin`, no password). The greeting shows the token and the key, so do not share that part.
+## 2. Copy the program
+Open the [latest release](https://github.com/worgenrage/worgen-migatewaytools/releases/latest) in a browser. Its description states the md5 of the program; the file `gwinfo.md5` there holds the same. You will need it for comparison. Then copy the program in one of two ways.
 
 **A: the gateway downloads it from GitHub**
 ```sh
@@ -48,7 +29,7 @@ The address is put together from short lines so that they can be copied easily; 
 
 `-k` is there because the gateway may not be able to check GitHub's certificate. That is why you must compare the md5 with the one you see in the browser.
 
-**B: through your computer**, if the gateway has no internet access or you built the program. Put `gwinfo` alone into an empty folder on the computer, because everything in that folder will be visible on your network, and start a temporary web server there. Stop it with Ctrl+C when you are done:
+**B: through your computer**, if the gateway has no internet access or you [built the program yourself](#building-it-yourself). Use the `gwinfo` you built, or download it from the release page. Put it alone into an empty folder on the computer, because everything in that folder will be visible on your network, and start a temporary web server there. Stop it with Ctrl+C when you are done:
 ```sh
 python -m http.server 8000
 ```
@@ -64,13 +45,14 @@ md5sum /data/bin/gwinfo.new
 chmod +x /data/bin/gwinfo.new
 mv /data/bin/gwinfo.new /data/bin/gwinfo
 ```
+If it does not match, do not start the program: the download was cut short, or a newer release came out while the page was open. Reload the release page and repeat this step.
 
 ## 3. Start it
 `/data/bin/gwinfo --version` prints the version. The page shows it at the top as well.
 ```sh
 /data/bin/gwinfo -d
 ```
-It answers with one line and goes on in the background as a service, also after you close telnet. If it crashes or hangs, it is started again; after that you have to log in again, because the password is stored nowhere. It runs until the next reboot. Use it like this for a few days before going on to step 5: if something is wrong, a reboot gets rid of it.
+It answers with one line, for example `gwinfo 0.5.2 is running as a service, process 1234.`, and goes on in the background, also after you close telnet. Any other answer says what is wrong; see [Troubleshooting](#troubleshooting). If it crashes or hangs, it is started again; after that you have to log in again, because the password is stored nowhere. It runs until the next reboot or power cut; after that start it again with the same command. Use it like this for a few days before going on to step 5: if something is wrong, a reboot gets rid of it.
 
 | Command | What it does |
 |---|---|
@@ -126,7 +108,7 @@ Repeat step 2, then:
 ```sh
 /data/bin/gwinfo --restart
 ```
-The password, the devices and the automatic start stay as they are.
+The password, the devices, the dashboard, the history and the automatic start stay as they are. You have to log in again. If the page looks the same as before, reload it in the browser.
 
 **From 0.3.2 or earlier to 0.4.0 or later:** the old program does not know these commands, so stop it once with `killall gwinfo`, then start the new one with `/data/bin/gwinfo -d`. If `run.sh` already has a `gwinfo` line, change it to `/data/bin/gwinfo -d`.
 
@@ -158,7 +140,11 @@ rm -r /data/worgen-migatewaytools
 ## Troubleshooting
 | Symptom | What to check |
 |---|---|
-| The page does not open | `gwinfo --status`; the reason is at the end of the log |
+| Telnet does not connect | the IP address may have changed; the connection type must be Telnet, port 23; the computer must be on the same network, not on the guest Wi-Fi. If it is refused, telnet is not open: [Preparing the gateway](../README.md#preparing-the-gateway) |
+| Telnet asks for a password | most likely the modified firmware is not on it: [Preparing the gateway](../README.md#preparing-the-gateway) |
+| `curl: not found` | the same; the modified firmware has `curl` |
+| `it is already running` | it has been started before; use `gwinfo --restart` |
+| The page does not open | the address starts with `http://`, not `https://`, and ends with `:8090`; then `gwinfo --status`: the reason is at the end of the log |
 | `port 8090 cannot be used` | an older version is still running (`killall gwinfo`), or another program uses the port; another port: `gwinfo -d -p 8091` |
 | "gwinfo.pass is missing, but there is a device list" | put the file back from a copy, or write a new password into it as under "Forgotten password" |
 | "Open this page by its IP address" | use the IP address instead of a host name |
@@ -166,3 +152,29 @@ rm -r /data/worgen-migatewaytools
 | "gwinfo.pass is damaged" | put it back from a copy, or see "Forgotten password" |
 | It asks for the password again | normal after the program or the gateway restarts; the System page shows whether there was a fault |
 | It does not start after a reboot | `ls -l /data/run.sh` must show `x`; check the points in step 5 |
+
+## Where things go
+Only `/data` survives a reboot. The root file system is read-only, and `/tmp` is in memory.
+
+| Path | Content |
+|---|---|
+| `/data/bin/gwinfo` | the program; `/data/bin` is the modified firmware's own folder for extra programs and is already in the telnet `PATH` |
+| `/data/worgen-migatewaytools/gwinfo.pass` | the encryption key, locked with your password; the password itself is not in it |
+| `/data/worgen-migatewaytools/gwinfo.devices` | names and tokens of your devices, encrypted; `.bak1` to `.bak5` are the backups, `.bak1` is the newest |
+| `/data/worgen-migatewaytools/gwinfo.layout` | written by the program when you change the dashboard; delete it to get the original layout back |
+| `/data/worgen-migatewaytools/gwinfo.log` | what the program did and why it stopped, at most 64 kB; the one before it is `gwinfo.log.1` |
+| `/data/worgen-migatewaytools/history/` | readings and events, at most 5 MB unless you change it in Settings; not encrypted. `devices` lists the IDs of the devices |
+| `/data/worgen-migatewaytools/gwinfo.history` | what is kept in the history and how much; written when you change it |
+| `/data/run.sh` | started by the firmware at the end of every boot, if it is executable |
+
+All settings live in `/data/worgen-migatewaytools/`. Only the program (`/data/bin`) and `run.sh` are elsewhere, because the firmware expects them there.
+
+Do not use `/data/scripts/startup.sh`: it **replaces** the stock startup. Keep out of the stock programs' folders as well (`/data/miio`, `/data/zigbee`, `/data/conf` and so on).
+
+## Building it yourself
+On a Linux computer (tools needed: see [gwinfo/CLAUDE.md](../gwinfo/CLAUDE.md)). The program becomes `gwinfo/gwinfo`; copy it with way B in step 2:
+```sh
+cd gwinfo
+./test.sh
+md5sum gwinfo
+```

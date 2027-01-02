@@ -1,13 +1,13 @@
 # Worgen-MiGatewayTools
 
-**A small Mi Home of your own, running on the Xiaomi Multimode Gateway itself.** Open the gateway's address in a browser and control its light, siren and alarm mode, your Xiaomi lamps and plugs, and see your thermometers and wireless buttons. Once it is set up it needs no app, no cloud, no Home Assistant and no extra computer: one 216 kB file on the gateway serves the whole page.
+**A small Mi Home of your own, running on the Xiaomi Multimode Gateway itself.** Open the gateway's address in a browser and control its light, siren and alarm mode, your Xiaomi lamps and plugs, and see your thermometers and wireless buttons, with their history as charts. Once it is set up it needs no app, no cloud, no Home Assistant and no extra computer: one file of about 250 kB on the gateway serves the whole page.
 
 ![Dashboard on a real gateway](docs/images/dashboard-live.jpg)
 *The dashboard on a real gateway*
 
 **It does not replace Mi Home.** Adding devices, automations and firmware stay in the app, only [some models](#supported-devices) can be controlled, and it works on your home network only. Mi Home keeps working next to it.
 
-It needs a `lumi.gateway.mgl03` with [modified firmware](#preparing-the-gateway).
+**It cannot be installed on a gateway as it comes from the shop:** it needs a `lumi.gateway.mgl03` with [modified firmware](#preparing-the-gateway). [Can I install it?](#can-i-install-it) · [Quick start](#quick-start)
 
 | Dark mode | On a phone |
 |---|---|
@@ -36,33 +36,83 @@ The program is called `gwinfo`. It writes to flash only when you save something 
 
 **Status:** passes every test on a fake gateway and in a MIPS emulator. It also runs on a real gateway, where these are confirmed: LED, beeper, night light, reading the alarm mode, live button presses, logs, network scan and hardware inventory, controlling lamps, thermometer readings, the editable dashboard, uploading the device list and its encryption, button batteries, starting as a service, and the history with button presses, which also survives an update. Switching the alarm mode, counting lost Zigbee messages, listing devices by their messages, controlling a plug, restoring a backup, changing the password, the automatic restart after a fault and automatic start at boot have **not been confirmed there yet**, and neither have Wi-Fi drops in the history and its CSV download.
 
-## What you need
-| | |
+## Can I install it?
+| You need | How to check |
 |---|---|
-| Gateway | Xiaomi Multimode Gateway, model `lumi.gateway.mgl03`. Not for the Multimode Gateway 2 or the Aqara hubs |
-| Firmware | [zvldz's modified firmware](https://github.com/zvldz/mgl03_fw). Developed and used on **1.5.6_0001, mod 20231031**; other versions have not been tried |
-| Access | telnet to the gateway: user `admin`, no password (the modified firmware sets it up this way) |
-| Computer | any, on the same network, with a telnet client such as PuTTY |
-| Optional | the tokens of your Xiaomi lamps and plugs, see [Getting the tokens](#getting-the-tokens) |
+| Xiaomi Multimode Gateway, model `lumi.gateway.mgl03` | the label on it says `ZNDMWG03LM` (China), `ZNDMWG02LM` or `YTC4044GL` (Europe). Not for the Multimode Gateway 2 or the Aqara hubs |
+| [zvldz's modified firmware](https://github.com/zvldz/mgl03_fw) on it | log in with telnet, as in steps 1 and 2 below: the greeting shows the version and the mod, for example `1.5.6_0001 #20231031`. That is the one we develop and use; others have not been tried |
+| A computer on the same network | with a telnet client, for example [PuTTY](https://www.chiark.greenend.org.uk/~sgtatham/putty/latest.html) on Windows |
+| For lamps and plugs only: their tokens | [Getting the tokens](#getting-the-tokens). This can wait until everything else works |
+
+Where you are now:
+
+| What happens when you log in with telnet | What to do |
+|---|---|
+| The greeting shows a firmware version and a mod number | go on with the [Quick start](#quick-start) |
+| You get in, but there is no such greeting | telnet is open, the modified firmware is missing: [Preparing the gateway](#preparing-the-gateway), step 2 |
+| The connection is refused, or it asks for a password | the gateway is not ready: [Preparing the gateway](#preparing-the-gateway), from step 1 |
+
+## Quick start
+For a gateway that already has the modified firmware. [docs/INSTALL.md](docs/INSTALL.md) has the same steps in more detail.
+
+**1. Find the gateway's IP address.** Look in the device list of your router, or in Mi Home, where it is rather hidden: open the gateway, tap **…** in the upper right corner, then **Additional settings** → **Network info**. The names may differ a little between versions of the app. The address looks like `192.168.1.20`. In the router, reserve this address for the gateway, so that it does not change later.
+
+**2. Log in with telnet.** In PuTTY enter the address, choose the connection type **Telnet** (not SSH) with port `23`, then Open. Elsewhere: `telnet GATEWAY_IP`. The user is `admin`, there is no password. The greeting also shows the gateway's token and key: do not share that part.
+
+**3. Download the program**, in the telnet window:
+```sh
+mkdir -p /data/bin
+U=https://github.com/worgenrage
+U=$U/worgen-migatewaytools
+U=$U/releases/latest/download
+curl -k -L -o /data/bin/gwinfo.new $U/gwinfo
+md5sum /data/bin/gwinfo.new
+```
+Compare the result with the md5 in the description of the [latest release](https://github.com/worgenrage/worgen-migatewaytools/releases/latest). If it differs, do not start the program, download it again.
+
+**4. Start it**, if the md5 is the same:
+```sh
+chmod +x /data/bin/gwinfo.new
+mv /data/bin/gwinfo.new /data/bin/gwinfo
+/data/bin/gwinfo -d
+```
+You should see `gwinfo … is running as a service, process …`. You can close telnet now.
+
+**5. Open `http://GATEWAY_IP:8090`** in a browser and choose a password right away.
+
+The LED, the siren, the buttons and the thermometers work from here. Optional, later:
+- lamps and plugs: [get their tokens](#getting-the-tokens) and upload them on the Settings page
+- after a reboot or a power cut the program has to be started again with `/data/bin/gwinfo -d`. Once it has run well for a few days, [let it start by itself](docs/INSTALL.md#5-start-it-at-every-boot)
+- [updating](docs/INSTALL.md#updating), [removing](docs/INSTALL.md#removing), [troubleshooting](docs/INSTALL.md#troubleshooting)
+
+| Command | What it does |
+|---|---|
+| `gwinfo -d` | runs as a service, restarts itself after a fault |
+| `gwinfo --status`, `--stop`, `--restart` | state, stop, restart |
+| `gwinfo` | runs in the terminal, Ctrl+C stops it |
 
 ## Preparing the gateway
-If telnet already greets you with the firmware and mod version, skip this part.
+**Skip this if the telnet greeting already shows a mod number.**
 
-The modified firmware is the official one with additions. `gwinfo` relies on three of them: telnet, an MQTT broker that is always there, and `/data/run.sh`, which is started at boot. Mi Home keeps working.
+The modified firmware is the official one with additions. `gwinfo` relies on three of them: telnet, an MQTT broker that is always there, and `/data/run.sh`, which is started at boot. Mi Home keeps working. It is made by others, not by this project, and the steps below lead to their guides.
 
-**1. Open telnet on the stock firmware.** How depends on the version the gateway has now (Mi Home shows it), according to [XiaomiGateway3](https://github.com/AlexxIT/XiaomiGateway3#supported-firmwares):
+> **Before you begin:** flashing is at your own risk; a wrong file or a power cut can make the gateway unusable. Do not update the gateway in Mi Home first, because newer stock firmware is harder to open. After a big jump between versions a factory reset may be needed, which removes your paired devices.
 
-| Gateway | Way in |
-|---|---|
-| Firmware 1.5.4 or older | the gateway's token is enough: add it to the XiaomiGateway3 integration in Home Assistant, or follow [these instructions](https://gist.github.com/zvldz/1bd6b21539f84339c218f9427e022709#soft-hack-to-open-telnet) without it |
-| 1.5.5 or newer, but shipped with 1.4.6 or older, or already used with XiaomiGateway3 | [button method](https://github.com/AlexxIT/Blog/issues/13) |
-| 1.5.5 or newer, never used with XiaomiGateway3 | opening the case and connecting to the serial port ([UART](https://github.com/AlexxIT/XiaomiGateway3/issues/1057)) |
+**1. Open telnet on the stock firmware.** Look up the gateway's firmware version in Mi Home; the way in depends on it, according to [XiaomiGateway3](https://github.com/AlexxIT/XiaomiGateway3#supported-firmwares):
 
-So do not update a gateway on 1.5.4 or older in Mi Home before telnet is open.
+| Firmware now | Way in | You need |
+|---|---|---|
+| 1.5.4 or older | with Home Assistant: add the gateway to the XiaomiGateway3 integration. Without it: [one command from a computer](https://gist.github.com/zvldz/1bd6b21539f84339c218f9427e022709#soft-hack-to-open-telnet) | the gateway's IP address and token ([how to get it](#getting-the-tokens); the gateway is on the same list) |
+| 1.5.5 or newer, but shipped with 1.4.6 or older, or already used with XiaomiGateway3 | [button method](https://github.com/AlexxIT/Blog/issues/13): a pattern of presses. **Ten presses in a row reset the gateway** | nothing else |
+| 1.5.5 or newer, never used with XiaomiGateway3 | opening the case and connecting to the serial port ([UART](https://github.com/AlexxIT/XiaomiGateway3/issues/1057)) | a USB serial adapter and some practice |
 
-**2. Install the modified firmware** by following [zvldz's guide](https://github.com/zvldz/mgl03_fw/tree/main/firmware), and choose `mgl03_1.5.6_0001_mod20231031` if you want the version we use. Flashing is at your own risk: a wrong file or a power cut can make the gateway unusable. After a big jump between versions the guide expects a factory reset, which removes your paired devices.
+Then try to log in with telnet, as in steps 1 and 2 of the [Quick start](#quick-start).
 
-**3. Do not update from Mi Home afterwards.** The stock firmware would replace the modified one, and telnet and automatic start would be gone.
+**2. Install the modified firmware** by following ["The easy way" in zvldz's guide](https://github.com/zvldz/mgl03_fw/tree/main/firmware#the-easy-way). It is done in telnet, the gateway needs internet access, and the script asks which version to install. Choose `mgl03_1.5.6_0001_mod20231031` if you want the version we use. Do not unplug the gateway until it has restarted.
+
+**3. Check it.** Log in with telnet again: the greeting now shows the version and the mod number. Check in Mi Home that your devices still work, then go on with the [Quick start](#quick-start).
+
+**4. Do not update from Mi Home afterwards.** The stock firmware would replace the modified one, and telnet and automatic start would be gone.
 
 ## Getting the tokens
 Every Xiaomi Wi-Fi device has a 32-digit token, and it only obeys commands made with it. `gwinfo` needs the tokens for **lamps and plugs**. The gateway's own functions, the buttons and the thermometers work without any; for those the list only supplies the names you gave them in Mi Home.
@@ -108,24 +158,6 @@ Other ways, if this one fails. Write their results into a text file in the form 
 | Xiaomi Bluetooth thermometers with stock firmware, added in Mi Home (tried: LYWSD02MMC) | temperature, humidity, signal strength, battery if reported. Not with the pvvx or BTHome firmware |
 
 Other devices in the list are shown on the Settings page but cannot be controlled yet.
-
-## Installing gwinfo
-**There is one file to copy.** The page is inside the program, and its settings folder (`/data/worgen-migatewaytools/`) is created by the program itself.
-
-1. Get `gwinfo` from the [latest release](https://github.com/worgenrage/worgen-migatewaytools/releases/latest), or build it yourself: `cd gwinfo && ./test.sh`
-2. Create `/data/bin` on the gateway (`mkdir -p /data/bin`), put the program there as `/data/bin/gwinfo` (the gateway can download it itself) and check its md5.
-3. Start it as a service: `/data/bin/gwinfo -d`
-4. Open `http://GATEWAY_IP:8090` and choose a password right away.
-5. Optional: upload your token list on the Settings page.
-6. Once it has run well for a few days, add it to `/data/run.sh` so that it starts after every reboot.
-
-| Command | What it does |
-|---|---|
-| `gwinfo -d` | runs as a service, restarts itself after a fault |
-| `gwinfo --status`, `--stop`, `--restart` | state, stop, restart |
-| `gwinfo` | runs in the terminal, Ctrl+C stops it |
-
-**Step-by-step guide with every command, updating, removing and troubleshooting: [docs/INSTALL.md](docs/INSTALL.md)**
 
 ## Security
 - Use it on your home network only and **never forward its port to the internet**. The page uses plain HTTP, and the gateway itself has telnet and MQTT open without a password.

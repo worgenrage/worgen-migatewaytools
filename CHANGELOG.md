@@ -2,6 +2,12 @@
 
 Each module has its own version. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), the numbers follow [Semantic Versioning](https://semver.org/).
 
+## gwinfo 0.5.2 - 2027-01-02
+Only the guides changed; the program works the same as 0.5.1.
+### Changed
+- README: how to tell whether gwinfo can be installed on your gateway, a quick start in five steps, and a more detailed part on the modified firmware and opening telnet
+- Install guide: starts with finding the IP address (also in Mi Home) and logging in with telnet, says what you should see and what to do if the md5 differs; more troubleshooting
+
 ## gwinfo 0.5.1 - 2027-01-02
 ### Changed
 - History: the devices are tabs next to each other instead of a drop-down list
