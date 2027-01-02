@@ -4,8 +4,8 @@ Lightweight web page for the gateway, on port 8090 by default. Shared knowledge 
 
 **Status (2026-12-31, by the user on the real device):**
 - Confirmed: LED, beeper, night light, Zigbee, Bluetooth, logs, network scan, reading properties through the internal hub, the hardware walk, asking the Zigbee chip, serial error counters, live messages, dashboard and autodiscovery, controlling the lamps, thermometer temperature and humidity, signal strength of buttons and thermometers, the battery level of a button, uploading the token list, the encryption (a login takes 0.7 s, that setting stays), starting as a service with `-d`, `--restart`, downloading the program from the GitHub release with `curl -k -L`.
-- Confirmed 2027-01-02: updating to 0.5.0 from the release, the History page stores and shows a button press.
-- Not confirmed: the rest of the history (long-term charts, writing to flash, Wi-Fi drops, CSV), switching the alarm mode, counting lost messages, listing devices by their messages, the plug (it was offline), battery level of a thermometer, restoring a backup, changing the password, restart after a fault, the restart button, automatic start at boot.
+- Confirmed 2027-01-02: updating to 0.5.0 from the release, the History page stores and shows button presses, and they are still there after stopping 0.5.0 and starting 0.5.1, so writing to flash works.
+- Not confirmed: the rest of the history (charts over days, the hourly write, Wi-Fi drops, CSV), switching the alarm mode, counting lost messages, listing devices by their messages, the plug (it was offline), battery level of a thermometer, restoring a backup, changing the password, restart after a fault, the restart button, automatic start at boot.
 
 ## Files
 - `gwinfo.c`: the program, one thread, `poll()`
