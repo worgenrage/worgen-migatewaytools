@@ -7,6 +7,7 @@ Tools for a modded Xiaomi mgl03 gateway. Each module has its own folder with its
 - `CHANGELOG.md`: versions of every module, newest first
 - `README.md`: for users: what it is, preparing the gateway, getting the tokens; pictures in `docs/images/`
 - `docs/INSTALL.md`: installing, starting at boot, updating, removing
+- `docs/IDEAS.md`: ideas for later; none of them is a task until the user asks for it
 - `THIRD_PARTY.md`: code and data from others with their licences; update it when something is added
 - `tests/fake_gateway.py`: fake gateway, shared by all modules
 
