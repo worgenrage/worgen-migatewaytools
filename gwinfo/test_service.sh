@@ -6,9 +6,9 @@ rm -rf "${R:?}"; mkdir -p "$R/tmp" "$R/data"
 # a short limit for the hang, so the test does not take minutes
 if [ -n "$MIPS" ]; then
 	Z="$(cd .. && pwd)/.tmp"; export TMPDIR="$Z" ZIG_GLOBAL_CACHE_DIR="$Z/zig" ZIG_LOCAL_CACHE_DIR="$Z/zig"
-	python3 -m ziglang cc -target mipsel-linux-musleabi -mcpu=mips32r2+soft_float -DHANG=5 -Os -w -static -s -fwrapv -o $T/gwinfo gwinfo.c monocypher.c || exit 1
+	python3 -m ziglang cc -target mipsel-linux-musleabi -mcpu=mips32r2+soft_float -DHANG=5 -DHFLUSH=3 -DHTICK=2 -Os -w -static -s -fwrapv -o $T/gwinfo gwinfo.c monocypher.c || exit 1
 	BIN="$(command -v qemu-mipsel-static || command -v qemu-mipsel) -cpu 24Kc $T/gwinfo"
-else gcc -g -fsanitize=address,undefined -DHANG=5 -w -o $T/gwinfo gwinfo.c monocypher.c || exit 1; BIN=$T/gwinfo; fi
+else gcc -g -fsanitize=address,undefined -DHANG=5 -DHFLUSH=3 -DHTICK=2 -w -o $T/gwinfo gwinfo.c monocypher.c || exit 1; BIN=$T/gwinfo; fi
 G() { $BIN -p $P -r $R -i lo -q 1 -m 1 -c 1 "$@" 2>&1; }
 ck() { [ "$2" = "$3" ] && echo "ok   $1" || { echo "FAIL $1: $2"; bad=1; }; }
 has() { case "$2" in *"$3"*) echo "ok   $1";; *) echo "FAIL $1: $2"; bad=1;; esac; }
@@ -49,6 +49,12 @@ sys() { c $U/a/sys | python3 -c "import json,sys;d=json.load(sys.stdin);print(*[
 ck "the page knows about the service" "$(sys svc rest)" "1 0"
 ck "log on the page only after login" "$(curl -s -o /dev/null -w '%{http_code}' "$U/a/log?v=2")" 401
 has "log on the page" "$(c "$U/a/log?v=2")" "first password chosen from 127.0.0.1"
+# history: written regularly; Wi-Fi drops from the kernel log
+printf '<4>[5.000000] wlan0: Roaming...\n<4>[6.000000] [RTKNL][wlan0][realtek_cfg80211_add_key] --- \n' > $R/kmsg; sleep 2.5
+m=$(cut -d. -f1 /proc/uptime); printf '<4>[%d.100000] wlan0: Roaming...\n<4>[%d.200000] SSID BSSID\n<4>[%d.900000] [RTKNL][wlan0][realtek_cfg80211_add_key] --- \n' $((m+1)) $((m+2)) $((m+3)) >> $R/kmsg
+for i in 1 2 3 4; do c $U/a/state >/dev/null; sleep 2; done
+ck "history: one Wi-Fi drop with its length" "$(c "$U/a/events" | python3 -c "import json,sys;print([x[3:] for x in json.load(sys.stdin)['e'] if x[3]==37])")" "[[37, 3]]"
+ck "history: written without stopping" "$([ -s $W/history/00000 ] && echo yes)" yes
 # restart button
 ck "restart needs a login and the header" "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "$H" $U/do/restart)$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Cookie: gw=$C" $U/do/restart)" 401403
 ck "restart button answers" "$(c -X POST $U/do/restart)" '{"ok":1,"r":""}'
@@ -59,6 +65,7 @@ login >/dev/null; ck "not counted as a fault" "$(sys rest last)" "0 "
 kill -SEGV $K2; K3=$(newkid $K2); up; login >/dev/null
 ck "comes back after a crash" "$(sys rest | cut -d' ' -f1)$([ -n "$K3" ] && echo new)" 1new
 has "log: the crash with its place" "$(cat $L)" "crashed: Segmentation fault at 0x"
+ck "history: why it was started" "$(c "$U/a/events" | python3 -c "import json,sys;print([x[4] for x in json.load(sys.stdin)['e'] if x[3]==33][:2])")" "[1, 2]"
 has "the page shows why" "$(sys last)" "crashed: Segmentation fault"
 has "log: the pause" "$(cat $L)" "starting again in 1 s"
 # hang

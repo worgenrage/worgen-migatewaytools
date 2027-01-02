@@ -2,6 +2,14 @@
 
 Each module has its own version. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), the numbers follow [Semantic Versioning](https://semver.org/).
 
+## gwinfo 0.5.0 - 2027-01-02
+### Added
+- History page: temperature, humidity, battery level, signal strength and button presses as charts for 24 hours, 7 and 30 days, and a list of events: buttons and sensors, lamps and plugs switched on this page, restarts, Wi-Fi drops, devices that went silent. Lamps and plugs switched in the Mi Home app are not shown, because the gateway is not told about them
+- The last 24 hours as a small chart on the card of each thermometer
+- Download of the history as a CSV table
+- Settings, History: what to keep, how much space it may take (5 MB at first; the oldest part is deleted), and deleting it
+- The history is written to flash once an hour and when the program stops, so a power cut loses at most the last hour. It is not encrypted
+
 ## gwinfo 0.4.1 - 2026-12-31
 ### Changed
 - The page is called Worgen-MiGatewayTools instead of "Gateway"

@@ -14,6 +14,8 @@ Only `/data` survives a reboot. The root file system is read-only, and `/tmp` is
 | `/data/worgen-migatewaytools/gwinfo.devices` | names and tokens of your devices, encrypted; `.bak1` to `.bak5` are the backups, `.bak1` is the newest |
 | `/data/worgen-migatewaytools/gwinfo.layout` | written by the program when you change the dashboard; delete it to get the original layout back |
 | `/data/worgen-migatewaytools/gwinfo.log` | what the program did and why it stopped, at most 64 kB; the one before it is `gwinfo.log.1` |
+| `/data/worgen-migatewaytools/history/` | readings and events, at most 5 MB unless you change it in Settings; not encrypted. `devices` lists the IDs of the devices |
+| `/data/worgen-migatewaytools/gwinfo.history` | what is kept in the history and how much; written when you change it |
 | `/data/run.sh` | started by the firmware at the end of every boot, if it is executable |
 
 All settings live in `/data/worgen-migatewaytools/`. Only the program (`/data/bin`) and `run.sh` are elsewhere, because the firmware expects them there.

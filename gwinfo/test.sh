@@ -8,7 +8,7 @@ python3 ../tests/fake_gateway.py $R $MI $CP >$T/fakegw.log 2>&1 & A=$!
 mosquitto -p $MQ >/dev/null 2>&1 & B=$!
 sleep 1
 if [ -n "$MIPS" ]; then BIN="$(command -v qemu-mipsel-static || command -v qemu-mipsel) -cpu 24Kc ./gwinfo"; else gcc -g -fsanitize=address,undefined -w -o $T/gwinfo-native gwinfo.c monocypher.c || exit 1; BIN=$T/gwinfo-native; fi
-rm -f $R/data/worgen-migatewaytools/gwinfo.devices.* $R/tmp/gwinfo.*; $BIN -p $P -r $R -i lo -q $MQ -m $MI -c $CP 2>$T/gwinfo.log & C=$!
+rm -rf $R/data/worgen-migatewaytools/history $R/data/worgen-migatewaytools/gwinfo.history; rm -f $R/data/worgen-migatewaytools/gwinfo.devices.* $R/tmp/gwinfo.*; $BIN -p $P -r $R -i lo -q $MQ -m $MI -c $CP 2>$T/gwinfo.log & C=$!
 again() { kill $C; wait $C 2>/dev/null; $BIN -p $P -r $R -i lo -q $MQ -m $MI -c $CP 2>>$T/gwinfo.log & C=$!; for i in $(seq 50); do command curl -s -o /dev/null "http://127.0.0.1:$P/a/state" && break; sleep .1; done; }
 trap 'kill $A $B $C 2>/dev/null' EXIT
 sleep 2
@@ -192,6 +192,21 @@ m0=$(md5sum <$W/gwinfo.devices); O=$K
 ck "change password" "$(np "$PW" "$N")" "1 "; key
 ck "this browser stays, the others are out" "$(st -H "Cookie: gw=$K" "$U/a/sys")$(st -H "Cookie: gw=$O" "$U/a/sys")" 200401
 ck "the list is not touched by it" "$([ "$m0" = "$(md5sum <$W/gwinfo.devices)" ] && echo same) $(names)" "same 11 ['LED ágy', 'LED fixed: token', 'New one']"
+# history: what has been collected so far is still in memory
+hi() { curl -s "$U/a/$1" | j "$2"; }; ID() { hi history "[x[0] for x in d['d'] if x[1]=='$1'][0]"; }
+mosquitto_pub -p $MQ -t zigbee/send -m '{"cmd":"report","did":"lumi.c3","params":[{"res_name":"0.1.85","value":-1234},{"res_name":"0.2.85","value":4567},{"res_name":"3.1.85","value":1},{"res_name":"13.2.85","value":2},{"res_name":"0.12.85","value":5},{"res_name":"13"}]}'
+mosquitto_pub -p $MQ -t zigbee/send -m '{"cmd":"report","did":"lumi.0","params":[{"res_name":"13.1.85","value":1}]}'
+mosquitto_pub -p $MQ -t zigbee/send -m '{"cmd":"report","did":"bad id/..","params":[{"res_name":"13.1.85","value":1}]}'; sleep .5
+C3=$(ID lumi.c3); HT0=$(($(date +%s) / 600 * 600 - 6000)); HQ="d=lumi.c3&f=$HT0&w=600&n=12"
+HEXP="[[-123, -123], [457, 457], 2] [[1, 40, 0], [$C3, 17, 257], [$C3, 16, 258]]"
+hck() { echo "$(hi "hist?v=$C3&$HQ" "[[d['s'][k]['lo'],d['s'][k]['hi']] for k in ('temp','hum')]+[d['s']['ev']['n']]") $(hi "events?v=$C3&d=lumi.c3" "[[1 if x[3]==40 else x[2],x[3],0 if x[3]==40 else x[4]] for x in d['e']][::-1]")"; }
+ck "history: values and events of a sensor" "$(hck)" "$HEXP"
+ck "history: unusable IDs are not stored" "$(hi history "[x[1] for x in d['d'] if x[1]=='lumi.0' or ' ' in x[1]]")" "[]"
+ck "history: what was switched here" "$(hi "events?k=4" "[x[3:] for x in d['e']][::-1][:6]") $(hi "events?k=4" "len([x for x in d['e'] if x[3]==54])")" "[[54, 2], [48, 0], [49, 35], [50, 2700], [51, 0], [49, 20]] 1"
+ck "history: older events" "$(hi "events?b=$(hi events "d['e'][2][0]")" "d['e'][0][0]")" "$(hi events "d['e'][3][0]")"
+ck "history: wrong questions refused" "$(st -H "Cookie: gw=$K" "$U/a/hist?v=$C3&d=lumi.a1&f=$HT0&w=600&n=12")$(st -H "Cookie: gw=$K" "$U/a/hist?v=199&f=$HT0&w=600&n=12")$(st -H "Cookie: gw=$K" "$U/a/hist?v=$C3&f=$HT0&w=0&n=12")$(st -H "Cookie: gw=$K" "$U/a/hist?v=$C3&f=$HT0&w=600&n=9999")$(st -H "Cookie: gw=$K" "$U/a/events?v=199")" 404404404404404
+ck "history: nothing on flash yet but the list of devices" "$(ls $W/history)" devices
+RN=$(hi rec "len(d['r'])")
 LB=$(curl -s "$U/a/link" | j "[(x['did'],x.get('bat'),x.get('mv'),0,True) for x in sorted(d['l'],key=lambda x:x['did']) if x['did'] in ('lumi.a1','lumi.a2')]"); case "$LB" in *"69, 3045"*) ;; *) LB="no battery before the restart";; esac
 again
 ck "old password refused after a restart" "$(li "$PW")" '"ok":0'; sleep 2.2
@@ -199,6 +214,33 @@ ck "new password works after a restart" "$(li "$N")" '"ok":1'; key
 ck "list and backups from before can still be opened" "$(names) $(baks) $(dv 0)" "11 ['LED ágy', 'LED fixed: token', 'New one'] 0 [8, 127, 128, 13, 11] 1 0 35 2700 255 1 - 1"
 ck "last Bluetooth readings survive a restart" "$(curl -s "$U/a/bt" | j "[tuple(x.get(k) for k in ('did','temp','hum','bat','rssi')) for x in d['d']]")" "[('blt.3.0', -50, 543, 90, -71), ('blt.3.1', 216, 450, 100, None), ('blt.3.3', -33, 510, None, None), ('blt.3.8', None, None, None, -90)]"
 ck "button batteries and signal survive a restart" "$(curl -s "$U/a/link" | j "[(x['did'],x.get('bat'),x.get('mv'),x['got'],x['ago']<99) for x in sorted(d['l'],key=lambda x:x['did']) if x['did'] in ('lumi.a1','lumi.a2')]")" "$LB"
+ck "history: written when it stops, readable only by the owner" "$(ls $W/history | tr '\n' ' ')$(stat -c %a $W/history $W/history/00000 | tr '\n' ' ')$(( $(stat -c %s $W/history/00000) % 8 ))" "00000 devices 700 600 0"
+ck "history: the same after a restart" "$(hck)" "$HEXP"
+ck "history: every record is there, with stop and start" "$(hi rec "len(d['r'])-$RN,[x[2] for x in d['r']][-2:],d['next'],d['end']==len(d['r'])")" "2 [34, 33] -1 True"
+hs() { curl -s -X POST -H 'X-Gw: 1' "$U/do/$1" | j "d['ok']"; }
+ck "history: settings" "$(hs 'history?v=16&x=5')$(hs 'history?v=3&x=7')$(hs 'history?v=11&x=1') $(hi history "d['on'],d['mb']") $(cat $W/gwinfo.history)" "001 11 1 11 1"
+mosquitto_pub -p $MQ -t zigbee/send -m '{"cmd":"report","did":"lumi.c3","params":[{"res_name":"13.1.85","value":1}]}'; sleep .5
+ck "history: button presses switched off" "$(hck)" "$HEXP"
+ck "history needs login and the header" "$(st "$U/a/rec")$(st "$U/a/events")$(st "$U/a/history")$(st -X POST -H 'X-Gw: 1' "$U/do/histdel?v=1")$(st -X POST -H "Cookie: gw=$K" "$U/do/histdel?v=1")" 401401401401403
+# six full files (1.5 MB) and one with half a record at the end; the limit is 1 MB
+kill $C; wait $C 2>/dev/null; python3 - "$W/history" <<'E'
+import struct,sys,time
+n=int(time.time())
+for c in range(1,8): open(f"{sys.argv[1]}/{c:05}","wb").write(b"".join(struct.pack("<IBBh",n-(8*32768-c*32768-i)*12,1,1,200+c) for i in range(32768 if c<7 else 1001))+(b"xyz" if c==7 else b""))
+E
+again; li "$N" >/dev/null; key
+ck "history: the oldest files go first" "$(hs 'history?v=15&x=1') $(hi history "d['mb'],d['used']<=1<<20") $(ls $W/history | tr '\n' ' ')" "1 1 True 00004 00005 00006 00007 devices "
+ck "history: read in pieces" "$(python3 - "$U" "$K" <<'E'
+import json,sys,urllib.request as u
+at=0;n=0;k=0
+while at>=0:
+    d=json.load(u.urlopen(u.Request(f"{sys.argv[1]}/a/rec?v={at}",headers={"Cookie":"gw="+sys.argv[2]})));n+=len(d["r"]);at=d["next"];k+=1
+print(n==d["end"]-d["first"],k>20)
+E
+)" "True True"
+ck "history: half a record does no harm" "$(hi "events?k=2" "d['e'][0][0]==7*32768+1001,d['e'][0][3]")" "True 33"
+ck "history: lowest and highest" "$(hi "hist?v=1&f=$(($(date +%s)-2592000))&w=10800&n=240" "d['s']['temp']['lo'],d['s']['temp']['hi']")" "204 207"
+ck "history: deleted" "$(hs 'histdel?v=1') $(ls $W/history) $(hi history "d['n'],d['d'],d['used']")" "1  0 [] 0"
 ck "log out of this browser only" "$(curl -si -X POST -H 'X-Gw: 1' "$U/do/logout?v=2" | tr -d '\r' | grep -cE '^Set-Cookie: gw=; .*Max-Age=0|^\{"ok":1,"r":""\}$')$(st -H "Cookie: gw=$K" "$U/a/sys")$(st -X POST -H 'X-Gw: 1' -H 'Cookie: gw=x' "$U/do/logout?v=2")" 2200401
 curl -s -X POST -H 'X-Gw: 1' "$U/do/logout" >/dev/null; ck "blocked after logout" "$(st -H "Cookie: gw=$K" "$U/a/sys")$(st -X POST -H 'X-Gw: 1' "$U/do/devs?v=1")$(st -X POST -H 'X-Gw: 1' "$U/do/pass")$(st "$U/a/baks")" 401401401401
 ck "a first password cannot be set when there is one" "$(command curl -s -X POST -H 'X-Gw: 1' -H 'X-Pw: attacker-1234' "$U/do/setup" | j "d['ok']")" 0
@@ -213,7 +255,7 @@ echo 'forgotten, so new' > $W/gwinfo.pass
 ck "forgotten password: a new one in plain text" "$(li 'forgotten%2C%20so%20new') $(head -c 9 $W/gwinfo.pass)" '"ok":1 $gwinfo1$'; key
 ck "forgotten password: the old list stays shut, a new one can be uploaded" "$(baks) $(upl 1 a) $(baks)" "1 [-2, -2, -2, -2, -2] [1, 5, 0, 0, 1] 0 [-2, -2, -2, -2, -2]"
 rm -r "${W:?}"; again
-ck "fresh start" "$(command curl -s "$U/a/state") $(st "$U/a/sys") $(li '') $(ls $W 2>/dev/null)" '{"new":1,"r":""} 401 "ok":0 '
+ck "fresh start" "$(command curl -s "$U/a/state") $(st "$U/a/sys") $(li '') $(ls $W 2>/dev/null | grep -v ^history)" '{"new":1,"r":""} 401 "ok":0 '
 su() { command curl -s -D $T/hdr -X POST -H 'X-Gw: 1' -H "X-Pw: $1" "$U/do/setup" | j "d['ok']"; }
 ck "first password" "$(su 123456789)$(st -X POST -H 'X-Pw: 1234567890' "$U/do/setup")$(su 1234567890)" 04031; key
 ck "logged in at once, and it cannot be set again" "$(st -H "Cookie: gw=$K" "$U/a/sys")$(command curl -s -X POST -H 'X-Gw: 1' -H 'X-Pw: another-one-1' "$U/do/setup" | j "d['ok']") $(stat -c %a $W $W/gwinfo.pass | tr '\n' ' ')" "2000 700 600 "

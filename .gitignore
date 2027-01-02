@@ -15,6 +15,8 @@ gwinfo.pass
 gwinfo.devices*
 gwinfo.layout*
 gwinfo.log*
+gwinfo.history
+history/
 *.db
 # Tokens and keys, never commit
 keys/

@@ -9,7 +9,10 @@ Possible directions, nothing here is promised or started. Sizes are estimates, a
 
 Most ideas build on one of three parts: **history** (what happened), **rules** (what to do) and **output** (notifications, push).
 
-## 1. History (first candidate)
+## 1. History
+In `gwinfo` 0.5.0: storage, charts, event list, CSV download. Still ideas: battery forecast, summaries, mould warning, freezer watch, internet outages, Zigbee signal quality over time.
+
+What was planned:
 - Store temperature, humidity, battery levels and button presses on the gateway; charts for 24 hours, 7 and 30 days; CSV download.
 - Space: about 1.7 MB a year per thermometer at one reading every 5 minutes and 8 bytes per record. Buttons need far less.
 - Flash wear: `/data` is mounted with `sync`, so collect in memory and write once an hour. A power cut loses at most the last hour; write before a planned restart.

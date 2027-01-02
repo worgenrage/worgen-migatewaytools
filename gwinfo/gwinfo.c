@@ -1,6 +1,6 @@
-/* gwinfo: lightweight web page for the Xiaomi mgl03 gateway. One thread; as a service a second process watches over it. Writes to flash only when the user saves something, and to the log. */
+/* gwinfo: lightweight web page for the Xiaomi mgl03 gateway. One thread; as a service a second process watches over it. Writes to flash when the user saves something, to the log, and the history once an hour. */
 #define _GNU_SOURCE
-#define VERSION "0.4.1" /* also add it to CHANGELOG.md */
+#define VERSION "0.5.0" /* also add it to CHANGELOG.md */
 #include <arpa/inet.h>
 #include <ctype.h>
 #include <dirent.h>
@@ -190,6 +190,8 @@ static int commit(const char *p) { /* the old one stays until the new one is com
 	if (d >= 0) { fsync(d); close(d); }
 	return 1;
 }
+
+#include "history.h"
 
 /* ---------- encryption ----------
  * A random data key encrypts the device list and its backups. The data key itself is kept in gwinfo.pass, locked with a key made
@@ -444,6 +446,7 @@ static void add(typeof(ev[0]) *r, u32 *n, const char *k, int kn, const char *v, 
 }
 #define NL 24
 static struct Lk { long t; int lqi, rssi, seq, mv, pc; u32 got, lost; char did[40], parent[24], model[33]; int heard, ncl; uint16_t cl[10]; } lk[NL]; /* what we know of each Zigbee device since startup */
+#define ZBQUIET 10200 /* battery devices send something about every 55 minutes */
 #define ZBFILE "/tmp/gwinfo.zb" /* survives a restart of the program, not of the gateway */
 static int zbnew;
 static long zbkept, mqsince;
@@ -468,9 +471,11 @@ static struct Lk *lk_get(const char *d, int dn) {
 	memcpy(lk[s].did, d, dn);
 found:
 	lk[s].t = now();
+	hist_heard(d, dn);
 	zbnew = 1;
 	return &lk[s];
 }
+static int cell(int mv, int pc) { int b = mv ? (mv - 2700) / 5 : pc; return mv && b < 0 ? 0 : b > 100 ? 100 : b; } /* battery in %: a button cell is empty at 2.7 V and full at 3.2 V. -1: unknown */
 static void link_set(const char *d, int dn, int what, const char *v, int vn) { /* what: 7 = LQI, 36 = parent, 2008 and 2001 = battery */
 	struct Lk *l = lk_get(d, dn);
 	if (!l) return;
@@ -478,7 +483,8 @@ static void link_set(const char *d, int dn, int what, const char *v, int vn) { /
 	if (what == 7) l->lqi = x;
 	else if (what == 2008) { if (x >= 1000 && x <= 5000) l->mv = x; }
 	else if (what == 2001) { if (x > 0 && x <= 100) l->pc = x; }
-	else { if (vn && *v == '"') v++, vn -= 2; snprintf(l->parent, sizeof l->parent, "%.*s", vn > 0 ? vn : 0, v); }
+	if (what > 2000 && cell(l->mv, l->pc) >= 0) hist_val(d, dn, H_BAT, cell(l->mv, l->pc));
+	if (what == 36) { if (vn && *v == '"') v++, vn -= 2; snprintf(l->parent, sizeof l->parent, "%.*s", vn > 0 ? vn : 0, v); }
 }
 static unsigned hexat(const char *p, const char *k) { const char *q = strstr(p, k); return q ? strtoul(q + strlen(k), 0, 16) : 0xFFFF; }
 /* gw/EUI/MessageReceived: each device numbers its own Zigbee messages 0-255, so a hole means messages that never arrived */
@@ -582,7 +588,7 @@ static void on_msg(const char *t, int tn, char *p, int n) {
 		int dn = strcspn(d, "\"");
 		char *si = rep ? strstr(p, "\"rssi\":") : 0;
 		struct Lk *l = si && atoi(si + 7) < 0 ? lk_get(d, dn) : 0;
-		if (l) l->rssi = atoi(si + 7);
+		if (l) { l->rssi = atoi(si + 7); hist_val(d, dn, H_SIG, l->rssi); }
 		for (char *r = p; (r = strstr(r, "\"res_name\":\""));) {
 			r += 12;
 			int rn = strcspn(r, "\"");
@@ -595,6 +601,12 @@ static void on_msg(const char *t, int tn, char *p, int n) {
 			if (!strncmp(r, "8.0.2008\"", 9)) link_set(d, dn, 2008, v, 0); /* mostly in the hourly heartbeat */
 			if (!strncmp(r, "8.0.2001\"", 9)) link_set(d, dn, 2001, v, 0);
 			if (!rep) continue;
+			char *dot = memchr(r, '.', rn);
+			int a = *r == '0' || atoi(r) ? atoi(r) : -1, b = dot ? atoi(dot + 1) : 0, x = atoi(v), i;
+			if (rn > 5 && !strncmp(r + rn - 3, ".85", 3) && b > 0 && b < 100) {
+				if (!a && b < 3) hist_val(d, dn, b == 1 ? H_TEMP : H_HUM, avg(x, 10));
+				else if ((a == 13 || a == 3 || a == 4) && (i = hist_dev(d, dn, 1))) hist_add(i, a == 13 ? H_PRESS : a == 3 ? H_STATE : H_OUT, (a == 13 ? b - 1 : b) << 8 | (x & 255), 0);
+			}
 			snprintf(txt, sizeof txt, "%.*s=%.*s", rn < 24 ? rn : 24, r, (int)strcspn(v, ",}"), v);
 			/* 13.x button, 3.x/4.x output, 0.x measurement, 8.0.2008/2001 battery */
 			if (*r != '8' || !strncmp(r, "8.0.2008", 8) || !strncmp(r, "8.0.2001", 8)) add(ev, &evn, d, dn, txt, strlen(txt));
@@ -641,9 +653,9 @@ static void mq_tick(void) {
 	static long lost;
 	static int said;
 	long t = now();
-	if (mqst) { if (said) note("MQTT is back"); lost = said = 0; }
+	if (mqst) { if (said) { note("MQTT is back"); hist_add(0, H_MQON, 0, 0); } lost = said = 0; }
 	else if (!lost) lost = mono() + 1;
-	else if (!said && mono() - lost > 120) { said = 1; note("no MQTT connection for two minutes, so no button presses arrive"); }
+	else if (!said && mono() - lost > 120) { said = 1; hist_add(0, H_MQOFF, 0, lost); note("no MQTT connection for two minutes, so no button presses arrive"); }
 	if (mq < 0) { if (t >= mqnext) mq_open(); return; }
 	if (t - mqping >= 50) { mqping = t; mq_send("\xC0\0", 2); if (mq < 0) return; }
 	int want = t - sniffed < 15;
@@ -903,8 +915,8 @@ static void api_radio(int ask) { /* v=1 sends the read requests; the answers arr
 static void api_link(void) {
 	P("{\"now\":%ld,\"mqtt\":%d,\"up\":%ld,\"l\":[", now(), mqst, mqst ? mono() - mqsince : 0);
 	for (int i = 0, n = 0; i < NL; i++) if (lk[i].t) { P("%s{\"did\":", n++ ? "," : ""); J(lk[i].did); P(",\"lqi\":%d,\"rssi\":%d,\"got\":%u,\"lost\":%u,\"parent\":", lk[i].lqi, lk[i].rssi, lk[i].got, lk[i].lost); J(lk[i].parent); P(",\"t\":%ld,\"ago\":%ld,\"heard\":%d,\"model\":", lk[i].t, mqst ? ago(lk[i].t, mqsince) : 0, lk[i].heard); J(lk[i].model);
-		int b = lk[i].mv ? (lk[i].mv - 2700) / 5 : lk[i].pc; /* a button cell is empty at 2.7 V and full at 3.2 V */
-		if (lk[i].mv || b >= 0) P(",\"bat\":%d", b < 0 ? 0 : b > 100 ? 100 : b);
+		int b = cell(lk[i].mv, lk[i].pc);
+		if (b >= 0) P(",\"bat\":%d", b);
 		if (lk[i].mv) P(",\"mv\":%d", lk[i].mv);
 		P(",\"cl\":["); for (int k = 0; k < lk[i].ncl; k++) P("%s\"%04x\"", k ? "," : "", lk[i].cl[k]); P("]}"); }
 	P("]}");
@@ -1393,6 +1405,7 @@ static void do_dev(int i, int k, int v) { /* only the listed properties of the l
 		else snprintf(p, sizeof p, "[%d,\"smooth\",500]", v);
 		r = miio(d, M[k], p);
 	}
+	if (!r && (h = hist_dev(d->id, strlen(d->id), 0))) hist_add(h, H_SWITCH + k, k == RGB ? 0 : v, 0);
 	P("{\"ok\":%d,\"r\":", !r); J(!r ? "" : r < 0 && mierr ? mierr : "the device refused it"); P("}");
 }
 
@@ -1445,6 +1458,7 @@ static void bt_set(const char *d, int dn, int k, int v) {
 	b->v[k] = v;
 	b->t = b->at[k] = now();
 	btnew = 1;
+	hist_val(d, dn, H_TEMP + k, v);
 }
 static void bt_sig(const char *d, int dn, int v) { /* does not touch the time of the reading */
 	struct Bt *b = v >= 0 || v < -127 ? 0 : bt_get(d, dn);
@@ -1452,6 +1466,7 @@ static void bt_sig(const char *d, int dn, int v) { /* does not touch the time of
 	b->sig = v;
 	b->st = now();
 	btnew = 1;
+	hist_val(d, dn, H_SIG, v);
 }
 static int tenths(float f) { return f > -1000 && f < 1000 ? (int)(f * 10 + (f < 0 ? -.5f : .5f)) : 99999; }
 static int dec10(const char *p) { /* the same from text, "-3.25" is -33 */
@@ -1528,6 +1543,19 @@ static void bt_read(void) {
 	}
 	memset(b, 0, n); /* other messages may hold keys */
 	if (btnew) { btnew = 0; keep(BTFILE, bt, sizeof bt); }
+}
+static void hist_tick(void) {
+	static long t;
+	if (hnew && mono() - hkept >= 20) hist_keep();
+	if (mono() - hflushed >= HFLUSH || (hn > HN * 3 / 4 && mono() - hflushed >= 600)) hist_flush();
+	if (t && mono() - t < HTICK) return;
+	t = mono();
+	hist_dates();
+	hist_wifi();
+	for (int i = 0, d; i < (int)(sizeof bt / sizeof *bt); i++) /* three missed signs of life, as on the dashboard */
+		if (bl >= 0 && *bt[i].did && (d = hist_find(bt[i].did, strlen(bt[i].did))) && !hd[d].quiet && ago(SEEN(i), btsince) > BTSIG) { hd[d].quiet = 1; hist_add(d, H_SILENT, 0, 0); }
+	for (int i = 0, d; i < NL; i++)
+		if (mqst && *lk[i].did && (d = hist_find(lk[i].did, strlen(lk[i].did))) && !hd[d].quiet && ago(lk[i].t, mqsince) > ZBQUIET) { hd[d].quiet = 1; hist_add(d, H_SILENT, 0, 0); }
 }
 static void api_bt(void) {
 	static const char *k[] = {"temp", "hum", "bat"};
@@ -1695,6 +1723,7 @@ static int put(const char *p, const char *v) {
 	if (fd >= 0) close(fd);
 	return r;
 }
+static void acted(int type, int v, int r) { if (!r) hist_add(0, type, v, 0); emit(r); }
 static void act(const char *c, int v) {
 	char p[200];
 	if (!strcmp(c, "led") && v >= 0 && v < 8) {
@@ -1702,10 +1731,10 @@ static void act(const char *c, int v) {
 		P("{\"ok\":%d,\"r\":\"%s\"}", ok, ok ? "" : "cannot write the LED pins");
 	} else if (!strcmp(c, "night") && (v == 0 || v == 1)) {
 		snprintf(p, sizeof p, "[{\"did\":\"%s\",\"siid\":6,\"piid\":6,\"value\":%d}]", did(), v);
-		emit(hub(APP, "set_properties", p));
+		acted(H_NIGHT, v, hub(APP, "set_properties", p));
 	} else if (!strcmp(c, "arm") && v >= 0 && v < 4) {
 		snprintf(p, sizeof p, "[{\"did\":\"%s\",\"siid\":3,\"piid\":1,\"value\":%d}]", did(), v);
-		emit(hub(APP, "set_properties", p));
+		acted(H_ARM, v, hub(APP, "set_properties", p));
 	} else if (!strcmp(c, "beep") && v >= 0 && v < 4) { /* 0: stop, 1–3: volume, 1 second */
 		int s = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0), ok = 0;
 		struct sockaddr_un u = {.sun_family = AF_UNIX};
@@ -1971,6 +2000,7 @@ static void serve(int fd, char *r) {
 	}
 	if (!post && !strcmp(path, "/a/state")) { api_state(); reply(fd, "200 OK", "application/json; charset=utf-8", "", out, on); return; }
 	if (!logged(r)) { reply(fd, "401 Unauthorized", "text/plain", "", "", 0); return; } /* everything below requires login */
+	int known = v >= 0 && v <= hdn && qis(u, "d", hd[v].did); /* the same for the devices in the history */
 	int mine = v < 0 || v >= ndv || qis(u, "d", dv[v].id); /* the list may have changed since the page was loaded */
 	if (post) {
 		if (!strcmp(path, "/do/logout") && v == 2) { /* only this browser: it drops its cookie, the others stay */
@@ -1981,6 +2011,8 @@ static void serve(int fd, char *r) {
 		else if (!strcmp(path, "/do/restart")) { if (svc) { note("restart asked for from %s", peer); quit = AGAIN; } done(svc ? 0 : "It can only restart itself when it runs as a service: gwinfo -d"); }
 		else if (!strcmp(path, "/do/layout")) do_layout(fd, r, end + 4);
 		else if (!strcmp(path, "/do/devs")) do_devs(fd, r, end + 4, v == 1);
+		else if (!strcmp(path, "/do/history")) done(hist_set(v, qint(u, "x")));
+		else if (!strcmp(path, "/do/histdel")) done(hist_clear());
 		else if (!strcmp(path, "/do/restore")) do_restore(v, qint(u, "t"));
 		else if (!mine) done("The device list has changed. Reload the page.");
 		else if (!strcmp(path, "/do/devdel")) do_devdel(v);
@@ -1994,6 +2026,10 @@ static void serve(int fd, char *r) {
 	else if (!strcmp(path, "/a/ble")) api_ble();
 	else if (!strcmp(path, "/a/layout")) api_layout();
 	else if (!strcmp(path, "/a/bt")) api_bt();
+	else if (!strcmp(path, "/a/history")) api_history();
+	else if (!strcmp(path, "/a/hist") && known) api_hist(v, qint(u, "f"), qint(u, "w"), qint(u, "n"));
+	else if (!strcmp(path, "/a/events") && (v < 0 || known)) api_events(qint(u, "f"), v, qint(u, "k"), qint(u, "b"));
+	else if (!strcmp(path, "/a/rec")) api_rec(v, qint(u, "f"));
 	else if (!strcmp(path, "/a/devs")) api_devs();
 	else if (!strcmp(path, "/a/baks")) api_baks();
 	else if (!strcmp(path, "/a/dev") && mine) api_dev(v, qint(u, "f") == 1);
@@ -2012,7 +2048,7 @@ static void serve(int fd, char *r) {
 	else if (!strcmp(path, "/a/log") && v == 2) { char b[12000]; int n = log_tail(b, sizeof b); P("{\"ok\":%d,\"r\":", n >= 0); J(b); P("}"); }
 	if (on) reply(fd, "200 OK", "application/json; charset=utf-8", "", out, on);
 	else reply(fd, "404 Not Found", "text/plain", "", "", 0);
-	if (boot) { note("restarting the gateway, asked for from %s", peer); shutdown(fd, SHUT_WR); usleep(300000); char b[8], *a[] = {"reboot", 0}; if (!*ROOT) run(a, b, sizeof b, 3000); }
+	if (boot) { hist_flush(); note("restarting the gateway, asked for from %s", peer); shutdown(fd, SHUT_WR); usleep(300000); char b[8], *a[] = {"reboot", 0}; if (!*ROOT) run(a, b, sizeof b, 3000); }
 }
 
 #define NC 6
@@ -2063,6 +2099,7 @@ int main(int ac, char **av) {
 	vault();
 	note("gwinfo " VERSION " started on port %d%s%s", port, vst == BROKEN ? ". " : "", vst == BROKEN ? vwhy : "");
 	bt_back();
+	hist_load();
 	zb_back();
 	bt_open();
 	if (bl < 0) note("cannot listen to the Bluetooth readings");
@@ -2074,6 +2111,7 @@ int main(int ac, char **av) {
 		*sh->what = 0;
 		mq_tick();
 		if (zbnew && mono() - zbkept >= 20) zb_keep();
+		hist_tick();
 		int busy = 0;
 		f[0] = (struct pollfd){s, POLLIN, 0};
 		f[1] = (struct pollfd){mq, POLLIN, 0};
@@ -2106,6 +2144,8 @@ int main(int ac, char **av) {
 		}
 	}
 	if (zbnew) zb_keep();
+	if (quit == 1) hist_add(0, H_STOP, 0, 0);
+	hist_flush();
 	if (!svc) note("stopped");
 	log_flush();
 	lock();

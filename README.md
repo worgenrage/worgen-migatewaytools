@@ -13,23 +13,28 @@ It needs a `lumi.gateway.mgl03` with [modified firmware](#preparing-the-gateway)
 |---|---|
 | <img src="docs/images/dashboard-dark.png" width="620" alt="Dashboard in dark mode"> | <img src="docs/images/phone.png" width="217" alt="Dashboard on a phone"> |
 
+| History |
+|---|
+| <img src="docs/images/history.png" width="860" alt="History page with temperature and humidity charts"> |
+
 | Settings | System |
 |---|---|
 | <img src="docs/images/settings.png" width="420" alt="Settings page with the device list"> | <img src="docs/images/system.png" width="420" alt="System page with status, programs and log"> |
 
-*These four were taken with made-up devices and data.*
+*These five were taken with made-up devices and data.*
 
 ## What it does
-The program is called `gwinfo`. It writes to flash only when you save something (the dashboard layout, the device list or the password), plus a small log of faults and logins.
+The program is called `gwinfo`. It writes to flash only when you save something (the dashboard layout, the device list, the password or the history settings), plus a small log of faults and logins, and the history once an hour (at most 5 MB unless you change it).
 
 | Tab | What it does |
 |---|---|
 | Dashboard | LED colour, beeper, alarm mode, night light, Xiaomi lamps and plugs, thermometer readings with signal strength, button batteries, live button presses |
+| History | charts of temperature, humidity, battery, signal and button presses for 24 hours, 7 and 30 days; a list of events; download as a CSV table. Lamps and plugs switched in the Mi Home app are not shown, because the gateway is not told about them |
 | System | memory, storage, Wi-Fi, running programs, state and log of gwinfo, restart |
-| Settings | upload the token list, see and remove devices, backups, password |
+| Settings | upload the token list, see and remove devices, backups, password, what the history keeps |
 | Discovery | what the gateway answers, hardware inventory, live MQTT messages, Zigbee signal, connection log, network scan, downloadable report |
 
-**Status:** passes every test on a fake gateway and in a MIPS emulator. It also runs on a real gateway, where these are confirmed: LED, beeper, night light, reading the alarm mode, live button presses, logs, network scan and hardware inventory, controlling lamps, thermometer readings, the editable dashboard, uploading the device list and its encryption, button batteries and starting as a service. Switching the alarm mode, counting lost Zigbee messages, listing devices by their messages, controlling a plug, restoring a backup, changing the password, the automatic restart after a fault and automatic start at boot have **not been confirmed there yet**.
+**Status:** passes every test on a fake gateway and in a MIPS emulator. It also runs on a real gateway, where these are confirmed: LED, beeper, night light, reading the alarm mode, live button presses, logs, network scan and hardware inventory, controlling lamps, thermometer readings, the editable dashboard, uploading the device list and its encryption, button batteries and starting as a service. Switching the alarm mode, counting lost Zigbee messages, listing devices by their messages, controlling a plug, restoring a backup, changing the password, the automatic restart after a fault and automatic start at boot have **not been confirmed there yet**, and neither has the history, new in 0.5.0.
 
 ## What you need
 | | |
@@ -125,6 +130,7 @@ Other devices in the list are shown on the Settings page but cannot be controlle
 ## Security
 - Use it on your home network only and **never forward its port to the internet**. The page uses plain HTTP, and the gateway itself has telnet and MQTT open without a password.
 - Choose a password that you do not use anywhere else. It is not stored. It opens the key that encrypts the device list and its backups (Argon2id and XChaCha20-Poly1305 from [Monocypher](https://monocypher.org)).
+- The history is not encrypted. It holds no names or tokens, but it shows when a button was pressed. It can be switched off or deleted in Settings.
 - The encryption protects the stored files, not the running program: telnet on the gateway needs no password.
 - Tokens and keys are masked by default, but do not publish the downloaded report: it still contains addresses and device IDs.
 

@@ -4,11 +4,12 @@ Lightweight web page for the gateway, on port 8090 by default. Shared knowledge 
 
 **Status (2026-12-31, by the user on the real device):**
 - Confirmed: LED, beeper, night light, Zigbee, Bluetooth, logs, network scan, reading properties through the internal hub, the hardware walk, asking the Zigbee chip, serial error counters, live messages, dashboard and autodiscovery, controlling the lamps, thermometer temperature and humidity, signal strength of buttons and thermometers, the battery level of a button, uploading the token list, the encryption (a login takes 0.7 s, that setting stays), starting as a service with `-d`, `--restart`, downloading the program from the GitHub release with `curl -k -L`.
-- Not confirmed: switching the alarm mode, counting lost messages, listing devices by their messages, the plug (it was offline), battery level of a thermometer, restoring a backup, changing the password, restart after a fault, the restart button, automatic start at boot.
+- Not confirmed: everything about the history (0.5.0), switching the alarm mode, counting lost messages, listing devices by their messages, the plug (it was offline), battery level of a thermometer, restoring a backup, changing the password, restart after a fault, the restart button, automatic start at boot.
 
 ## Files
 - `gwinfo.c`: the program, one thread, `poll()`
 - `service.h`: log, crash report, running as a service, `--stop`, `--restart`, `--status`
+- `history.h`: readings and events: storage, charts and lists for the page, Wi-Fi drops
 - `run.sh`: sample for `/data/run.sh`
 - `crypto.h`: MD5 and AES-128 for the miIO protocol of Wi-Fi devices
 - `index.html`: the UI, gzipped into the binary at build time (`page.h`, generated)
@@ -37,7 +38,10 @@ The version is `VERSION` in `gwinfo.c`, nowhere else; the page and `--version` t
 A version for others gets a GitHub release: tag `gwinfo-VERSION`, files `gwinfo`, `gwinfo.md5`, `gwinfo.map`, `LICENSE`, `THIRD_PARTY.md`, and `gwinfo-VERSION.zip` (program, md5, `INSTALL.md` with absolute links, `run.sh`, licences); the md5 and the changes in the description. The links use `releases/latest/download/gwinfo`, so the file name must stay the same.
 
 ## Principles, do not break these
-- Writes to flash only when the user saves something (layout, device list, password), once when it converts the files of an older version, and to the log. Always `stage()` then `commit()`: the old file stays until the new one is complete. What was last heard from thermometers and buttons goes to `/tmp/gwinfo.bt` and `/tmp/gwinfo.zb`, which is memory.
+- Writes to flash only when the user saves something (layout, device list, password, history settings), once when it converts the files of an older version, to the log, and the history (below). Always `stage()` then `commit()`: the old file stays until the new one is complete. What was last heard from thermometers and buttons goes to `/tmp/gwinfo.bt` and `/tmp/gwinfo.zb`, which is memory.
+- **History:** 8-byte records (time, device number, type, value) form one long list; the place of a record never changes until the history is deleted, so it can later be the queue for sending. Files of 32768 records in `history/`; at the limit the oldest file goes. Collected in memory, written once an hour (`HFLUSH`), before a stop and before a reboot, never more often than every 10 minutes; a copy of what is not written yet is in `/tmp/gwinfo.hist`. Nothing is written with less than 3 MB free on `/data`. Until the clock is set after a boot, records carry the uptime and get their date later. **Never renumber the types** (`H_*`) or the lines of `history/devices`. It is not encrypted, because the key is only there after a login: no names, no tokens, only device IDs.
+- Battery and signal are stored at most every 3 hours, temperature and humidity at most every 55 s.
+- The page must say that switching in Mi Home is not shown.
 - **Log** (`note()`): two files of at most 64 kB, 60 messages an hour, the same message only once an hour. Never a password, token, device name, reading or button press. Without `-d` it goes to the terminal and no file is written.
 - **Service:** with `-d` two processes run. The supervisor opens no port and reads no input. The program tells it through shared memory that it is alive (`beat`); after 120 s of silence (`HANG`) it is ended and started again, so nothing in the main loop may take longer. A new start needs a new login, because the password is stored nowhere. `/tmp/gwinfo.lock` holds a kernel lock, so it cannot go stale.
 - **Password and encryption:** a random data key (`dk`) encrypts `gwinfo.devices` and its backups. `gwinfo.pass` holds `dk` locked with a key made from the password (Argon2id, 4 MB, 3 passes; the settings are stated in the file). The password is stored nowhere; a login is right if it opens `dk`. Changing the password only locks the same `dk` again, so it never touches the lists. Algorithms come from `monocypher.c` (4.0.2, unchanged); never write our own.
@@ -47,7 +51,7 @@ A version for others gets a GitHub release: tag `gwinfo-VERSION`, files `gwinfo`
 - The session key lives in memory only, so a restart requires a new login. After a wrong password there is a 2-second wait.
 - Masking: by field name (`mask()`) and by appearance (`shape()`: long hex or base64). `t=1` also returns the original, but only the masked version may go into the downloaded report.
 - Plain-text logs go through `redact_line()`: everything after a suspicious word is masked, even harmless text.
-- When nobody is viewing the page, it does no work. Watching MQTT `#` stops by itself after 15 seconds.
+- When nobody is viewing the page, it only listens, and once a minute looks for silent devices and Wi-Fi drops (`hist_tick()`). Watching MQTT `#` stops by itself after 15 seconds.
 - Changes require `POST` and the `X-Gw: 1` header. The page can only be addressed by IP.
 - Only the queries in `Q[]`, the property reads and the actions in `act()` may go out to the internal hub (`hub()`), never a freely typed command.
 - All external text goes through `J()`, and hub and MQTT content also through `redact()` (including lists, objects and JSON embedded in strings).
@@ -61,7 +65,7 @@ A version for others gets a GitHub release: tag `gwinfo-VERSION`, files `gwinfo`
 - Siren: at most 1 second per click. Changing the alarm mode and restarting (gwinfo or the gateway) ask for confirmation.
 
 ## Look of the page
-Four tabs. **Dashboard:** only what is proven to work (the part answered with a value, or the device is on the gateway's own list). **Discovery:** autodiscovery sorts everything into works / found but not usable here / no answer; the switches decide what the dashboard shows; the single tests are under "Detailed tests". **System:** status, the service and its log. **Settings:** devices, backups, password. The bar shown while a password is being checked is an estimate from the last time (`prog()`), because the program answers only when it is done.
+Five tabs. **Dashboard:** only what is proven to work (the part answered with a value, or the device is on the gateway's own list). **Discovery:** autodiscovery sorts everything into works / found but not usable here / no answer; the switches decide what the dashboard shows; the single tests are under "Detailed tests". **History:** charts of one device, events of all, CSV download. Every chart has one series in the accent colour; lines are broken where nothing arrived for 65 minutes. **System:** status, the service and its log. **Settings:** devices, backups, password, history. The bar shown while a password is being checked is an estimate from the last time (`prog()`), because the program answers only when it is done.
 The dashboard has the gateway and its own controls on the left (from 1100 px) and the groups lights, plugs, sensors and buttons on the right. What cannot be used right now is drawn smaller and goes last. Edit mode changes order and visibility; both are saved on the gateway. Every card goes through `card()` and `put()`. The latest event is in a bar fixed to the bottom of the window (`shw()`), hidden while editing.
 The gateway on the dashboard lights its surroundings in the real LED colour; that is the only showpiece, keep the rest quiet. After setting something, ask the gateway again and say whether it really changed. No outside fonts, images or scripts. Check changes in light and dark mode and at 375 px width.
 
@@ -78,6 +82,11 @@ The gateway on the dashboard lights its surroundings in the real LED colour; tha
 | `GET /a/layout`, `POST /do/layout` (JSON body) | order of groups and cards, hidden cards |
 | `GET /a/devs`, `/a/dev?v=I` | configured devices without tokens; state of one (`f=1`: ask even if it did not answer a moment ago) |
 | `GET /a/live?v=N` | Zigbee events after number N |
+| `GET /a/history` | settings (`on`: bits 1 climate, 2 battery and signal, 4 button and sensor events, 8 gateway and actions; `mb`), bytes used, number of records, first time, devices `[number, did, types, last]` |
+| `GET /a/hist?v=NUMBER&d=DID&f=FROM&w=SECONDS&n=STEPS` | values of a device in at most 240 steps `[step, lowest, average, highest, count]`, for `temp` and `hum` (× 10), `bat`, `rssi`, `ev`; `m`: restarts and silences |
+| `GET /a/events?f=FROM&k=GROUPS&b=BEFORE`, `&v=NUMBER&d=DID` | the newest 100 events `[place, time, device, type, value]`; groups: 1 buttons and sensors, 2 gateway and connection, 4 done on the page |
+| `GET /a/rec?v=PLACE&f=FROM` | the records as they are `[time, device, type, value]`, in pieces; `next` is the place to go on, -1 at the end |
+| `POST /do/history?v=BITS&x=MB`, `/do/histdel` | settings (1, 5, 10 or 20 MB), delete everything |
 | `GET /a/ctl` | alarm mode, delay, duration and volume of every mode, whether the alarm is sounding, night light |
 | `GET /a/methods`, `/a/ask?v=I` | list of queries, try one |
 | `GET /a/probe?v=SIID` | 30 properties of a service |

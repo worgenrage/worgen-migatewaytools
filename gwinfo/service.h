@@ -15,6 +15,7 @@ static volatile sig_atomic_t quit; /* 1: stop, AGAIN: restart */
 static struct Shared { /* seen by both processes */
 	volatile long beat;
 	volatile int state; /* 0 starting, 1 running, 2 failed */
+	int how; /* why it was started: 0 by the user or at boot, 1 after a fault, 2 asked for on the page */
 	u32 rest;
 	int sig;
 	unsigned long pc, ra, at;
@@ -211,6 +212,7 @@ static void supervise(void) { /* returns only in the new process that does the w
 			sh->state = 2;
 			_exit(1);
 		}
+		sh->how = *r ? 1 : 2;
 		if (!*r) { delay = 1; continue; } /* asked for on the page */
 		if (mono() - t0 > 600) delay = 1;
 		sh->rest++;
