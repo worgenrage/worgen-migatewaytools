@@ -2,6 +2,10 @@
 
 Each module has its own version. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), the numbers follow [Semantic Versioning](https://semver.org/).
 
+## gwinfo 0.5.1 - 2027-01-02
+### Changed
+- History: the devices are tabs next to each other instead of a drop-down list
+
 ## gwinfo 0.5.0 - 2027-01-02
 ### Added
 - History page: temperature, humidity, battery level, signal strength and button presses as charts for 24 hours, 7 and 30 days, and a list of events: buttons and sensors, lamps and plugs switched on this page, restarts, Wi-Fi drops, devices that went silent. Lamps and plugs switched in the Mi Home app are not shown, because the gateway is not told about them

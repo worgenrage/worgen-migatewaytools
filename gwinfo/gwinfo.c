@@ -1,6 +1,6 @@
 /* gwinfo: lightweight web page for the Xiaomi mgl03 gateway. One thread; as a service a second process watches over it. Writes to flash when the user saves something, to the log, and the history once an hour. */
 #define _GNU_SOURCE
-#define VERSION "0.5.0" /* also add it to CHANGELOG.md */
+#define VERSION "0.5.1" /* also add it to CHANGELOG.md */
 #include <arpa/inet.h>
 #include <ctype.h>
 #include <dirent.h>
